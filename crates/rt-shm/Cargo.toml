@@ -1,0 +1,18 @@
+[package]
+name = "rt-shm"
+description = "Shared pose file used by rustytrack game bridges (linuxtrack shim, NPClient/FreeTrack DLLs)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+memmap2 = "0.9.12"
+rt-core.workspace = true
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints]
+workspace = true
