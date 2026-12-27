@@ -14,8 +14,8 @@ pub struct BlobConfig {
     pub threshold: u8,
     /// Minimum blob area in pixels (inclusive).
     pub min_area: u32,
-    /// Maximum blob area in pixels (inclusive).
-    pub max_area: u32,
+    /// Maximum blob area as a fraction of the frame area.
+    pub max_area_frac: f64,
     /// Maximum number of blobs returned; the largest are kept.
     pub max_blobs: usize,
 }
@@ -23,10 +23,10 @@ pub struct BlobConfig {
 impl Default for BlobConfig {
     fn default() -> Self {
         Self {
-            threshold: 128,
-            min_area: 2,
-            max_area: 2000,
-            max_blobs: 8,
+            threshold: 160,
+            min_area: 3,
+            max_area_frac: 0.02,
+            max_blobs: 16,
         }
     }
 }
@@ -41,6 +41,7 @@ struct Run {
     sum_w: u64,
     sum_wx: u64,
     sum_wy: u64,
+    peak: u8,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -49,6 +50,7 @@ struct Acc {
     sum_w: u64,
     sum_wx: u64,
     sum_wy: u64,
+    peak: u8,
 }
 
 /// Detects bright blobs in camera frames.
@@ -59,7 +61,10 @@ pub struct BlobDetector {
     row: Vec<u8>,
     runs: Vec<Run>,
     acc: Vec<Acc>,
+    found: Vec<(Point2, u8)>,
     points: Vec<Point2>,
+    peaks: Vec<u8>,
+    rejected_large: usize,
 }
 
 impl BlobDetector {
@@ -74,8 +79,21 @@ impl BlobDetector {
             row: Vec::with_capacity(max_width as usize),
             runs: Vec::with_capacity(max_runs),
             acc: vec![Acc::default(); max_runs],
+            found: Vec::with_capacity(max_runs),
             points: Vec::with_capacity(max_runs),
+            peaks: Vec::with_capacity(max_runs),
+            rejected_large: 0,
         }
+    }
+
+    /// Peak luma of each blob returned by the last [`BlobDetector::detect`].
+    pub fn peaks(&self) -> &[u8] {
+        &self.peaks
+    }
+
+    /// Blobs of the last frame discarded for exceeding the maximum area.
+    pub fn rejected_large(&self) -> usize {
+        self.rejected_large
     }
 
     /// Detects blobs in `frame`.
@@ -85,6 +103,9 @@ impl BlobDetector {
     /// the frame exceeds the maximum dimensions or its buffer is malformed.
     pub fn detect(&mut self, frame: &Frame) -> &[Point2] {
         self.points.clear();
+        self.peaks.clear();
+        self.found.clear();
+        self.rejected_large = 0;
         let (w, h) = (frame.width as usize, frame.height as usize);
         if w == 0 || h == 0 || frame.width > self.max_width || frame.height > self.max_height {
             return &self.points;
@@ -122,10 +143,12 @@ impl BlobDetector {
                 }
                 let x0 = x;
                 let (mut sw, mut swx) = (0u64, 0u64);
+                let mut peak = 0;
                 while x < w && line[x] > thr {
                     let wgt = u64::from(line[x] - thr);
                     sw += wgt;
                     swx += wgt * x as u64;
+                    peak = peak.max(line[x]);
                     x += 1;
                 }
                 let idx = self.runs.len() as u32;
@@ -136,6 +159,7 @@ impl BlobDetector {
                     sum_w: sw,
                     sum_wx: swx,
                     sum_wy: sw * y as u64,
+                    peak,
                 });
             }
 
@@ -165,34 +189,42 @@ impl BlobDetector {
             a.sum_w += run.sum_w;
             a.sum_wx += run.sum_wx;
             a.sum_wy += run.sum_wy;
+            a.peak = a.peak.max(run.peak);
         }
 
         let (lo, hi) = (
             u64::from(self.config.min_area),
-            u64::from(self.config.max_area),
+            (self.config.max_area_frac * (w * h) as f64) as u64,
         );
         for r in 0..n {
             if self.runs[r].parent as usize != r {
                 continue;
             }
             let a = self.acc[r];
-            if a.area < lo || a.area > hi || a.sum_w == 0 {
+            if a.area > hi {
+                self.rejected_large += 1;
                 continue;
             }
-            self.points.push(Point2 {
+            if a.area < lo || a.sum_w == 0 {
+                continue;
+            }
+            let point = Point2 {
                 x: a.sum_wx as f64 / a.sum_w as f64,
                 y: a.sum_wy as f64 / a.sum_w as f64,
                 weight: a.area as f64,
-            });
+            };
+            self.found.push((point, a.peak));
         }
 
-        self.points.sort_unstable_by(|a, b| {
+        self.found.sort_unstable_by(|(a, _), (b, _)| {
             b.weight
                 .total_cmp(&a.weight)
                 .then(a.y.total_cmp(&b.y))
                 .then(a.x.total_cmp(&b.x))
         });
-        self.points.truncate(self.config.max_blobs);
+        self.found.truncate(self.config.max_blobs);
+        self.points.extend(self.found.iter().map(|f| f.0));
+        self.peaks.extend(self.found.iter().map(|f| f.1));
         &self.points
     }
 }
@@ -277,8 +309,8 @@ mod tests {
     fn default_config() {
         let c = BlobConfig::default();
         assert_eq!(
-            (c.threshold, c.min_area, c.max_area, c.max_blobs),
-            (128, 2, 2000, 8)
+            (c.threshold, c.min_area, c.max_area_frac, c.max_blobs),
+            (160, 3, 0.02, 16)
         );
     }
 
@@ -328,7 +360,7 @@ mod tests {
         rect(&mut buf, W, 30, 30, 33, 33, 255); // area 16
         let cfg = BlobConfig {
             min_area: 4,
-            max_area: 10,
+            max_area_frac: 10.5 / f64::from(W * H),
             ..BlobConfig::default()
         };
         let mut det = BlobDetector::new(W, H, cfg);
@@ -337,6 +369,8 @@ mod tests {
             .map(|p| p.weight)
             .collect();
         assert_eq!(areas, vec![9.0, 4.0]);
+        assert_eq!(det.rejected_large(), 1);
+        assert_eq!(det.peaks(), [255, 255]);
     }
 
     #[test]
@@ -344,7 +378,7 @@ mod tests {
         let mut buf = vec![0u8; (W * H) as usize];
         rect(&mut buf, W, 2, 2, 4, 4, 255); // 9
         rect(&mut buf, W, 10, 10, 11, 11, 255); // 4
-        rect(&mut buf, W, 20, 20, 20, 21, 255); // 2
+        rect(&mut buf, W, 20, 20, 20, 22, 255); // 3
         let cfg = BlobConfig {
             max_blobs: 2,
             ..BlobConfig::default()

@@ -90,10 +90,11 @@ impl PoseSource for TrackIrPointSource {
     fn poll(&mut self, timeout: Duration) -> Result<Option<TimedPose>> {
         let points = self.device.next_points(timeout)?;
         let timestamp = Instant::now();
-        Ok(self
-            .solver
-            .solve(points)
-            .map(|pose| TimedPose { pose, timestamp }))
+        Ok(self.solver.solve(points).map(|pose| TimedPose {
+            pose,
+            timestamp,
+            confidence: 1.0,
+        }))
     }
 }
 

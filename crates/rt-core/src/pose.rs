@@ -78,4 +78,7 @@ impl IndexMut<Axis> for Pose {
 pub struct TimedPose {
     pub pose: Pose,
     pub timestamp: Instant,
+    /// How far the source trusts this pose, 0..=1. Sources without a quality
+    /// measure report 1.
+    pub confidence: f32,
 }

@@ -46,8 +46,35 @@ fn pose_to_transform(p: &Pose) -> RigidTransform {
     }
 }
 
+/// Luma per exposure unit.
+const LED: f64 = 1.4;
+const GLARE: f64 = 0.9;
+const ROOM: f64 = 0.15;
+
+#[derive(Default, Clone, Copy)]
+struct Scene {
+    /// Glare patches, noise specks and an oversized blob.
+    distractors: bool,
+    no_leds: bool,
+    /// Simulate exposure-dependent brightness and bloom.
+    exposure: Option<i32>,
+}
+
+fn disc(buf: &mut [u8], cx: f64, cy: f64, r: f64, v: u8) {
+    for y in (cy - r).floor() as i64..=(cy + r).ceil() as i64 {
+        for x in (cx - r).floor() as i64..=(cx + r).ceil() as i64 {
+            let d2 = (x as f64 - cx).powi(2) + (y as f64 - cy).powi(2);
+            if d2 <= r * r && (0..W as i64).contains(&x) && (0..H as i64).contains(&y) {
+                let p = &mut buf[(y * W as i64 + x) as usize];
+                *p = (*p).max(v);
+            }
+        }
+    }
+}
+
 /// Renders the model's LEDs as bright discs for a settable pose.
 struct SyntheticCam {
+    scene: Arc<Mutex<Scene>>,
     model: PointModel,
     pose: Arc<Mutex<Pose>>,
     buf: Vec<u8>,
@@ -77,17 +104,26 @@ impl FrameSource for SyntheticCam {
     }
     fn next_frame(&mut self, _: Duration) -> Result<Frame<'_>> {
         let pose = *self.pose.lock().unwrap();
-        self.buf.fill(10);
-        for p in Self::project(&self.model, &pose) {
-            let r = 3.0;
-            for y in (p.y - r).floor() as i64..=(p.y + r).ceil() as i64 {
-                for x in (p.x - r).floor() as i64..=(p.x + r).ceil() as i64 {
-                    let d2 = (x as f64 - p.x).powi(2) + (y as f64 - p.y).powi(2);
-                    if d2 <= r * r && (0..W as i64).contains(&x) && (0..H as i64).contains(&y) {
-                        self.buf[(y * W as i64 + x) as usize] = 255;
-                    }
-                }
+        let scene = *self.scene.lock().unwrap();
+        let exp = scene.exposure.map(f64::from);
+        let luma = |gain: f64, fixed: u8| exp.map_or(fixed, |e| (gain * e).min(255.0) as u8);
+        // Saturated spots bloom.
+        let bloom = |gain: f64| exp.map_or(1.0, |e| (gain * e / 255.0).max(1.0).powf(1.5));
+        self.buf.fill(luma(ROOM, 10));
+        if !scene.no_leds {
+            for p in Self::project(&self.model, &pose) {
+                disc(&mut self.buf, p.x, p.y, 3.0 * bloom(LED), luma(LED, 255));
             }
+        }
+        if scene.distractors {
+            let glare = luma(GLARE, 235);
+            for (x, y, r) in [(60.0, 70.0, 9.0), (575.0, 90.0, 5.0), (90.0, 400.0, 2.0)] {
+                disc(&mut self.buf, x, y, r * bloom(GLARE), glare);
+            }
+            for (x, y) in [(150.0, 30.0), (600.0, 300.0), (40.0, 240.0), (500.0, 440.0)] {
+                disc(&mut self.buf, x, y, 1.0, glare);
+            }
+            disc(&mut self.buf, 560.0, 400.0, 55.0, glare);
         }
         self.seq += 1;
         Ok(Frame {
@@ -100,18 +136,39 @@ impl FrameSource for SyntheticCam {
             sequence: self.seq,
         })
     }
+
+    fn set_exposure(&mut self, value: i32) -> Result<()> {
+        self.scene.lock().unwrap().exposure = Some(value);
+        Ok(())
+    }
+    fn exposure_range(&self) -> Option<(i32, i32)> {
+        self.exposure().map(|_| (156, 333))
+    }
+    fn exposure(&self) -> Option<i32> {
+        self.scene.lock().unwrap().exposure
+    }
 }
 
 fn tracker(model: PointModel) -> (PointTracker, Arc<Mutex<Pose>>) {
+    let (t, pose, _) = scene_tracker(model, Scene::default());
+    (t, pose)
+}
+
+fn scene_tracker(
+    model: PointModel,
+    scene: Scene,
+) -> (PointTracker, Arc<Mutex<Pose>>, Arc<Mutex<Scene>>) {
+    let scene = Arc::new(Mutex::new(scene));
     let pose = Arc::new(Mutex::new(Pose::ZERO));
     let cam = SyntheticCam {
+        scene: scene.clone(),
         model,
         pose: pose.clone(),
         buf: vec![0; (W * H) as usize],
         seq: 0,
     };
     let t = PointTracker::new(Box::new(cam), model, PointTrackerConfig::default());
-    (t, pose)
+    (t, pose, scene)
 }
 
 /// Sanity check of the synthetic renderer's conventions against physics:
@@ -164,7 +221,8 @@ fn clip_tracks_sweep_end_to_end() {
         assert_close(&got, &want, 1.5, 1.5);
     }
     assert!(t.stats().tracking);
-    assert!(t.stats().rms_px < 1.0);
+    assert_eq!(t.stats().rms_px, None);
+    assert!(t.stats().confidence > 0.8);
 }
 
 #[test]
@@ -186,4 +244,90 @@ fn head_offset_moves_pivot() {
     let b = t.poll(Duration::ZERO).unwrap().unwrap().pose;
     // Pure rotation about the clip moves the offset pivot.
     assert!((b.x() - a.x()).abs() > 1.0 || (b.z() - a.z()).abs() > 1.0);
+}
+
+fn sweep(i: u32) -> Pose {
+    let s = f64::from(i) / 120.0 * std::f64::consts::TAU;
+    Pose::new(
+        40.0 * s.sin(),
+        15.0 * (2.0 * s).sin(),
+        10.0 * s.sin(),
+        5.0 * s.sin(),
+        3.0 * s.cos() - 3.0,
+        -60.0 + 8.0 * s.sin(),
+    )
+}
+
+#[test]
+fn picks_the_leds_among_distractors() {
+    for model in [PointModel::delanclip(), PointModel::cap(4.0, 6.0, 10.0)] {
+        let scene = Scene {
+            distractors: true,
+            ..Default::default()
+        };
+        let (mut t, pose, _) = scene_tracker(model, scene);
+        for i in 0..=120 {
+            *pose.lock().unwrap() = sweep(i);
+            let got = t.poll(Duration::ZERO).unwrap().expect("tracking");
+            assert_close(&got.pose, &sweep(i), 1.5, 1.5);
+            assert!(i == 0 || got.confidence > 0.6, "{i}: {}", got.confidence);
+        }
+        assert!(t.stats().rejected_large == 1);
+        assert!(t.stats().points_seen > 6);
+        assert!(t.stats().hints().any(|h| h.contains("reflections")));
+    }
+}
+
+#[test]
+fn distractors_alone_are_not_trusted() {
+    let scene = Scene {
+        distractors: true,
+        no_leds: true,
+        ..Default::default()
+    };
+    let (mut t, ..) = scene_tracker(PointModel::delanclip(), scene);
+    for _ in 0..20 {
+        let got = t.poll(Duration::ZERO).unwrap();
+        assert!(
+            got.is_none_or(|p| p.confidence < GOOD_CONFIDENCE),
+            "{got:?}"
+        );
+    }
+}
+
+#[test]
+fn auto_exposure_recovers_from_overexposure_and_tracks() {
+    let scene = Scene {
+        distractors: true,
+        exposure: Some(625),
+        ..Default::default()
+    };
+    let (mut t, pose, scene) = scene_tracker(PointModel::delanclip(), scene);
+    *pose.lock().unwrap() = sweep(0);
+    for _ in 0..30 {
+        t.poll(Duration::ZERO).unwrap();
+    }
+    let exposure = scene.lock().unwrap().exposure.unwrap();
+    assert!((156..=175).contains(&exposure), "{exposure}");
+    assert_eq!(t.stats().ae, AeState::Locked, "{:?}", t.stats());
+    for i in 0..=120 {
+        *pose.lock().unwrap() = sweep(i);
+        let got = t.poll(Duration::ZERO).unwrap().expect("tracking");
+        assert_close(&got.pose, &sweep(i), 1.5, 1.5);
+    }
+}
+
+#[test]
+fn auto_exposure_can_be_disabled() {
+    let scene = Scene {
+        exposure: Some(625),
+        ..Default::default()
+    };
+    let (mut t, _, scene) = scene_tracker(PointModel::delanclip(), scene);
+    t.config.auto_exposure = false;
+    for _ in 0..10 {
+        t.poll(Duration::ZERO).unwrap();
+    }
+    assert_eq!(scene.lock().unwrap().exposure, Some(625));
+    assert_eq!(t.stats().ae, AeState::Off);
 }

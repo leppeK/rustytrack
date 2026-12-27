@@ -11,6 +11,8 @@
 
 pub mod blob;
 pub mod model;
+pub mod shape;
 
 pub use blob::{BlobConfig, BlobDetector};
 pub use model::{ModelKind, PointModel, order_points};
+pub use shape::ShapeModel;

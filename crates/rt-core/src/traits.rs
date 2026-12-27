@@ -1,7 +1,7 @@
 //! Pipeline contracts. Implementations must not allocate in the per-frame
 //! hot path (`next_frame`, `poll`, `filter`, `write`) after warm-up.
 
-use crate::{Frame, Pose, Result, TimedPose};
+use crate::{Error, Frame, Pose, Result, TimedPose};
 use std::time::Duration;
 
 /// A camera or other image source.
@@ -14,6 +14,21 @@ pub trait FrameSource: Send {
     fn stop(&mut self) -> Result<()>;
     /// Block until the next frame or `timeout` (returns `Error::Timeout`).
     fn next_frame(&mut self, timeout: Duration) -> Result<Frame<'_>>;
+    /// Set a manual exposure in device units (V4L2: 100 µs). Takes effect a
+    /// frame or two later.
+    fn set_exposure(&mut self, _value: i32) -> Result<()> {
+        Err(Error::Unsupported("exposure control".into()))
+    }
+    /// The range software auto-exposure may use, or `None` if it must leave
+    /// exposure alone (no control, or the user chose a setting). The upper
+    /// bound should not exceed the frame period.
+    fn exposure_range(&self) -> Option<(i32, i32)> {
+        None
+    }
+    /// The exposure currently in effect, if known.
+    fn exposure(&self) -> Option<i32> {
+        None
+    }
 }
 
 /// Anything that produces raw head poses: point tracker, TrackIR, UDP input,

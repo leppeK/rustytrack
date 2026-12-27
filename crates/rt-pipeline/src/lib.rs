@@ -9,8 +9,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use rt_core::{Filter, Output, Pose, PoseSource, Result};
+use rt_core::{Filter, Output, Pose, PoseSource, Result, TimedPose};
 use rt_mapping::{Mapper, MappingConfig};
+use rt_tracker_pt::GOOD_CONFIDENCE;
 
 pub use profile::Profile;
 pub use rt_tracker_pt::{PreviewFrame, PreviewHandle};
@@ -56,8 +57,56 @@ impl Output for ShmOutput {
     }
 }
 
+/// Consecutive good, steady poses needed before the centre is taken.
+const CENTER_FRAMES: u32 = 10;
+/// Spread allowed within those, degrees and cm.
+const CENTER_JITTER_DEG: f64 = 4.0;
+const CENTER_JITTER_CM: f64 = 3.0;
+
+/// Collects the poses that make up the next centre.
+#[derive(Default)]
+struct Centering {
+    first: Pose,
+    sum: [f64; 6],
+    count: u32,
+}
+
+impl Centering {
+    /// The centre, once enough good poses have arrived in a row.
+    fn add(&mut self, sample: Option<&TimedPose>) -> Option<Pose> {
+        let Some(s) = sample.filter(|s| s.confidence >= GOOD_CONFIDENCE) else {
+            self.count = 0;
+            return None;
+        };
+        let steady = (0..6).all(|i| {
+            let limit = if i < 3 {
+                CENTER_JITTER_DEG
+            } else {
+                CENTER_JITTER_CM
+            };
+            (s.pose.0[i] - self.first.0[i]).abs() <= limit
+        });
+        if self.count == 0 || !steady {
+            *self = Self {
+                first: s.pose,
+                sum: [0.0; 6],
+                count: 0,
+            };
+        }
+        for (sum, v) in self.sum.iter_mut().zip(s.pose.0) {
+            *sum += v;
+        }
+        self.count += 1;
+        (self.count >= CENTER_FRAMES).then(|| {
+            let mean = self.sum.map(|v| v / f64::from(self.count));
+            self.count = 0;
+            Pose(mean)
+        })
+    }
+}
+
 pub enum Command {
-    /// Use the next valid raw pose as the zero reference.
+    /// Take a new zero reference once the pose is good and steady.
     Center,
     /// Enable/disable output (disabled sends the neutral pose).
     SetEnabled(bool),
@@ -76,6 +125,10 @@ pub struct Status {
     pub raw: Pose,
     pub output: Pose,
     pub tracking: bool,
+    /// The source's trust in `raw`, 0..=1.
+    pub confidence: f32,
+    /// Waiting for a good, steady pose to take as the centre.
+    pub centre_pending: bool,
     pub enabled: bool,
     pub frozen: bool,
     /// Poses per second from the source (smoothed).
@@ -129,6 +182,7 @@ impl Pipeline {
         let (tx, rx) = mpsc::channel();
         let status = Arc::new(Mutex::new(Status {
             enabled: true,
+            centre_pending: true,
             ..Default::default()
         }));
         let st = status.clone();
@@ -161,9 +215,12 @@ impl Pipeline {
         let mut write_failed = vec![false; self.outputs.len()];
         let mut st = Status {
             enabled: true,
+            centre_pending: true,
             ..Default::default()
         };
-        let mut center_pending = true;
+        let mut centering = Centering::default();
+        // Nothing is mapped until there is a centre to map against.
+        let mut centred = false;
         let mut last_ts: Option<Instant> = None;
         let mut last_out = Pose::ZERO;
 
@@ -174,7 +231,7 @@ impl Pipeline {
                         self.source.stop()?;
                         return Ok(());
                     }
-                    Ok(cmd) => self.apply(cmd, &mut st, &mut center_pending),
+                    Ok(cmd) => self.apply(cmd, &mut st, &mut centering),
                     Err(TryRecvError::Empty) => break,
                 }
             }
@@ -202,6 +259,14 @@ impl Pipeline {
             };
 
             st.tracking = sample.is_some();
+            st.confidence = sample.map_or(0.0, |s| s.confidence);
+            if st.centre_pending
+                && let Some(centre) = centering.add(sample.as_ref())
+            {
+                self.mapper.center(&centre);
+                st.centre_pending = false;
+                centred = true;
+            }
             if let Some(tp) = sample {
                 let dt = last_ts.map_or(1.0 / 60.0, |t| {
                     tp.timestamp.saturating_duration_since(t).as_secs_f64()
@@ -212,11 +277,7 @@ impl Pipeline {
                 }
                 st.raw = tp.pose;
                 let filtered = self.filter.filter(&tp.pose, dt.max(1e-4));
-                if center_pending {
-                    self.mapper.center(&filtered);
-                    center_pending = false;
-                }
-                if !st.frozen {
+                if centred && !st.frozen {
                     last_out = self.mapper.map(&filtered);
                 }
             }
@@ -250,9 +311,12 @@ impl Pipeline {
         }
     }
 
-    fn apply(&mut self, cmd: Command, st: &mut Status, center_pending: &mut bool) {
+    fn apply(&mut self, cmd: Command, st: &mut Status, centering: &mut Centering) {
         match cmd {
-            Command::Center => *center_pending = true,
+            Command::Center => {
+                st.centre_pending = true;
+                *centering = Centering::default();
+            }
             Command::SetEnabled(e) => st.enabled = e,
             Command::ToggleEnabled => st.enabled = !st.enabled,
             Command::SetFrozen(f) => st.frozen = f,
@@ -362,7 +426,6 @@ impl Drop for PipelineHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rt_core::TimedPose;
 
     struct Scripted(Arc<Mutex<Option<Pose>>>);
     impl PoseSource for Scripted {
@@ -380,6 +443,7 @@ mod tests {
             Ok((*self.0.lock().unwrap()).map(|pose| TimedPose {
                 pose,
                 timestamp: Instant::now(),
+                confidence: 1.0,
             }))
         }
     }
@@ -493,7 +557,34 @@ mod tests {
     }
 
     #[test]
-    fn centers_on_first_pose_then_tracks_and_controls() {
+    fn centre_is_not_taken_from_garbage() {
+        let tp = |yaw, confidence| TimedPose {
+            pose: Pose::new(yaw, 0.0, 0.0, 0.0, 0.0, -60.0),
+            timestamp: Instant::now(),
+            confidence,
+        };
+        let mut c = Centering::default();
+        // Low confidence, jumping poses and gaps never qualify.
+        for i in 0..50 {
+            assert_eq!(c.add(Some(&tp(5.0, 0.3))), None);
+            let jumpy = if i % 2 == 0 { -30.0 } else { 30.0 };
+            assert_eq!(c.add(Some(&tp(jumpy, 1.0))), None);
+        }
+        for _ in 0..CENTER_FRAMES - 1 {
+            assert_eq!(c.add(Some(&tp(5.0, 1.0))), None);
+        }
+        assert_eq!(c.add(None), None);
+        for i in 0..CENTER_FRAMES {
+            let got = c.add(Some(&tp(5.0, 0.9)));
+            assert_eq!(
+                got.map(|p| p.yaw()),
+                (i + 1 == CENTER_FRAMES).then_some(5.0)
+            );
+        }
+    }
+
+    #[test]
+    fn centers_on_steady_pose_then_tracks_and_controls() {
         let input = Arc::new(Mutex::new(Some(Pose::new(10.0, 0.0, 0.0, 1.0, 2.0, -60.0))));
         let out = Arc::new(Mutex::new(Pose::new(9.0, 9.0, 9.0, 9.0, 9.0, 9.0)));
         let h = Pipeline::new(
@@ -505,7 +596,8 @@ mod tests {
         .spawn()
         .unwrap();
 
-        // Auto-centred on the first pose.
+        // Auto-centred once the pose has been steady.
+        wait_for(|| !h.status().centre_pending && h.status().tracking);
         wait_for(|| out.lock().unwrap().0.iter().all(|v| v.abs() < 1e-9));
 
         *input.lock().unwrap() = Some(Pose::new(30.0, 0.0, 0.0, 1.0, 2.0, -60.0));
@@ -526,6 +618,7 @@ mod tests {
         *input.lock().unwrap() = Some(Pose::new(30.0, 0.0, 0.0, 1.0, 2.0, -60.0));
         h.send(Command::Center);
         wait_for(|| out.lock().unwrap().yaw().abs() < 1e-6 && h.status().tracking);
+        assert!(!h.status().centre_pending);
 
         h.stop().unwrap();
     }

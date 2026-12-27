@@ -58,9 +58,13 @@ fn indicator(ui: &mut egui::Ui, running: bool, st: &Status) {
         };
         ui.colored_label(color, "●");
         ui.label(text);
+        if running && st.centre_pending {
+            ui.label("· waiting for a steady view to centre");
+        }
         if running && st.tracking {
             ui.label(format!(
-                "{:.0} Hz · {:.1} ms",
+                "confidence {:.0}% · {:.0} Hz · {:.1} ms",
+                st.confidence * 100.0,
                 st.rate_hz,
                 st.latency.as_secs_f64() * 1e3
             ));

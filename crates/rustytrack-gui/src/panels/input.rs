@@ -114,7 +114,7 @@ impl InputState {
             });
             ui.end_row();
 
-            ui.label("Auto exposure");
+            ui.label("Camera auto exposure");
             ui.checkbox(&mut c.auto_exposure, "");
             ui.end_row();
             ui.label("Exposure");
@@ -265,15 +265,31 @@ fn tracker_ui(ui: &mut egui::Ui, t: &mut PointTrackerConfig) {
         ui.label("Min blob area");
         ui.add(
             DragValue::new(&mut t.blob.min_area)
-                .range(1..=t.blob.max_area)
+                .range(1..=1000)
                 .suffix(" px"),
         );
         ui.end_row();
         ui.label("Max blob area");
         ui.add(
-            DragValue::new(&mut t.blob.max_area)
-                .range(t.blob.min_area..=100_000)
-                .suffix(" px"),
+            DragValue::from_get_set(|v| {
+                if let Some(v) = v {
+                    t.blob.max_area_frac = v / 100.0;
+                }
+                t.blob.max_area_frac * 100.0
+            })
+            .range(0.1..=100.0)
+            .speed(0.1)
+            .suffix(" % of frame"),
+        );
+        ui.end_row();
+        ui.label("LED auto exposure");
+        ui.checkbox(&mut t.auto_exposure, "")
+            .on_hover_text("Off while an exposure is set or camera auto exposure is on.");
+        ui.end_row();
+        ui.label("Target LED brightness");
+        ui.add_enabled(
+            t.auto_exposure,
+            egui::Slider::new(&mut t.ae_target_peak, 180..=230),
         );
         ui.end_row();
     });

@@ -221,6 +221,7 @@ impl PoseSource for UdpInput {
         Ok(latest.map(|pose| TimedPose {
             pose,
             timestamp: Instant::now(),
+            confidence: 1.0,
         }))
     }
 }

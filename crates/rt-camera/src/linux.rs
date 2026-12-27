@@ -113,6 +113,9 @@ macro_rules! dispatch {
 /// A V4L2 mmap capture device.
 pub struct Camera {
     inner: Inner,
+    /// Exposure range offered to software auto-exposure.
+    ae_range: Option<(i32, i32)>,
+    exposure: Option<i32>,
 }
 
 impl Camera {
@@ -132,7 +135,22 @@ impl Camera {
                 ));
             }
         };
-        Ok(Self { inner })
+        let mut camera = Self {
+            inner,
+            ae_range: None,
+            exposure: None,
+        };
+        if let Some(c) = camera
+            .controls()
+            .iter()
+            .find(|c| c.id == controls::EXPOSURE_ABSOLUTE)
+        {
+            camera.exposure = i32::try_from(c.value).ok();
+            if config.exposure.is_none() && !config.auto_exposure {
+                camera.ae_range = ae_range(c.min, c.max, config.fps);
+            }
+        }
+        Ok(camera)
     }
 
     /// Switch to manual exposure and set the absolute exposure value.
@@ -140,7 +158,9 @@ impl Camera {
         dispatch!(&mut self.inner, c => {
             controls::manual_exposure(c.name(), |id, v| c.set_control(id, v))?;
             c.set_control(controls::EXPOSURE_ABSOLUTE, value.into())
-        })
+        })?;
+        self.exposure = Some(value);
+        Ok(())
     }
 
     /// Set the gain value.
@@ -181,6 +201,25 @@ impl FrameSource for Camera {
     fn next_frame(&mut self, timeout: Duration) -> Result<Frame<'_>> {
         dispatch!(&mut self.inner, c => c.next_frame(timeout))
     }
+
+    fn set_exposure(&mut self, value: i32) -> Result<()> {
+        Camera::set_exposure(self, value)
+    }
+
+    fn exposure_range(&self) -> Option<(i32, i32)> {
+        self.ae_range
+    }
+
+    fn exposure(&self) -> Option<i32> {
+        self.exposure
+    }
+}
+
+/// The control's range, capped at the frame period (units of 100 µs) so that
+/// auto-exposure never lowers the frame rate.
+fn ae_range(min: i64, max: i64, fps: u32) -> Option<(i32, i32)> {
+    let cap = max.min(10_000 / i64::from(fps.max(1))).max(min);
+    Some((i32::try_from(min).ok()?, i32::try_from(cap).ok()?))
 }
 
 #[cfg(test)]
@@ -239,6 +278,13 @@ mod tests {
 mod clamp_tests {
     use super::controls::{EXPOSURE_ABSOLUTE, clamp};
     use crate::ControlInfo;
+
+    #[test]
+    fn auto_exposure_range_fits_the_frame_period() {
+        assert_eq!(super::ae_range(156, 5000, 30), Some((156, 333)));
+        assert_eq!(super::ae_range(156, 5000, 120), Some((156, 156)));
+        assert_eq!(super::ae_range(1, 100, 30), Some((1, 100)));
+    }
 
     #[test]
     fn clamps_to_reported_range() {

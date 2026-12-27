@@ -2551,6 +2551,7 @@ dependencies = [
 name = "rt-tracker-pt"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rt-core",
  "rt-pnp",
  "rt-point",

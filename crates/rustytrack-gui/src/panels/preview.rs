@@ -101,15 +101,21 @@ impl PreviewView {
                 Color32::YELLOW,
             );
         }
-        let rms = if f.stats.tracking {
-            format!("{:.2} px", f.stats.rms_px)
-        } else {
-            "–".into()
-        };
-        ui.label(format!(
-            "Points: {} · reprojection RMS: {rms}",
-            f.stats.points_seen
-        ));
+        let s = &f.stats;
+        let mut line = format!("Points: {}", s.points_seen);
+        if s.tracking {
+            line += &format!(" · confidence: {:.0}%", s.confidence * 100.0);
+        }
+        if let Some(rms) = s.rms_px {
+            line += &format!(" · reprojection RMS: {rms:.2} px");
+        }
+        if let Some(exposure) = s.exposure {
+            line += &format!(" · exposure: {exposure} (auto: {})", s.ae.label());
+        }
+        ui.label(line);
+        for hint in s.hints() {
+            ui.colored_label(ui.visuals().warn_fg_color, hint);
+        }
     }
 }
 

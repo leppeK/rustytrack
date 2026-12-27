@@ -319,11 +319,19 @@ fn track(profile: &Profile, print: bool) -> Result<()> {
         if print {
             let s = handle.status();
             let cam = match &preview {
-                Some(p) if p.copy_into(&mut frame) => format!(
-                    "  pts {}  peak {:3}  rms {:4.1}px",
+                Some(p) if p.copy_into(&mut frame) || frame.counter > 0 => format!(
+                    "  pts {}  peak {:3}  conf {:3.0}%  exp {} (AE {}){}{}",
                     frame.stats.points_seen,
                     frame.gray.iter().copied().max().unwrap_or(0),
-                    frame.stats.rms_px
+                    s.confidence * 100.0,
+                    frame.stats.exposure.map_or("-".into(), |e| e.to_string()),
+                    frame.stats.ae.label(),
+                    if s.centre_pending { " [centring]" } else { "" },
+                    frame
+                        .stats
+                        .hints()
+                        .map(|h| format!("  ! {h}"))
+                        .collect::<String>()
                 ),
                 _ => String::new(),
             };
