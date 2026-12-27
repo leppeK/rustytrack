@@ -1,0 +1,15 @@
+[package]
+name = "rt-core"
+description = "Core types and pipeline traits for rustytrack"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+thiserror = "2.0.24"
+
+[lints]
+workspace = true

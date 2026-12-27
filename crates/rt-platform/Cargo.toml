@@ -1,0 +1,15 @@
+[package]
+name = "rt-platform"
+description = "OS abstraction layer for rustytrack (paths, shm, hotkeys, IPC)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+directories = "6.0.0"
+rt-core.workspace = true
+
+[lints]
+workspace = true
