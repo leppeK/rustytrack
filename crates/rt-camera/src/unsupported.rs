@@ -2,7 +2,7 @@
 //! (Windows will get a Media Foundation backend here).
 
 use crate::config::CameraConfig;
-use crate::types::{ControlInfo, DeviceInfo};
+use crate::types::{ControlInfo, DeviceInfo, LatencyStats};
 use rt_core::{Error, Frame, FrameSource, Result};
 use std::time::Duration;
 
@@ -29,6 +29,14 @@ impl Camera {
     }
 
     pub fn set_gain(&mut self, _value: i32) -> Result<()> {
+        match *self {}
+    }
+
+    pub fn set_control(&mut self, _id: u32, _value: i64) -> Result<()> {
+        match *self {}
+    }
+
+    pub fn latency_stats(&self) -> LatencyStats {
         match *self {}
     }
 

@@ -29,7 +29,7 @@ Platform-specific code lives behind small traits in `rt-platform`. Each piece is
 
 | Concern | Linux | Windows |
 |---------|-------|---------|
-| Camera | V4L2 (`v4l`) | Media Foundation (`windows` crate). Or use `nokhwa` to cover both. |
+| Camera | Native V4L2 ioctls (`v4l` crate as optional fallback) | Media Foundation (`windows` crate). Or use `nokhwa` to cover both. |
 | PS3 Eye / TrackIR USB | `rusb` (libusb) + udev rules | `rusb` + WinUSB (install with Zadig or our own installer) |
 | Shared memory to games | POSIX shm | Win32 file mapping (`FT_SharedMem`, `NPClient`) |
 | Virtual joystick | uinput | ViGEmBus or vJoy (optional dependency) |

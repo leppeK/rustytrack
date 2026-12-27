@@ -3,6 +3,17 @@
 use rt_core::{Error, PixelFormat, Result};
 use serde::{Deserialize, Serialize};
 
+/// Which Linux capture implementation to use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Backend {
+    /// Direct V4L2 ioctls, zero-copy, always the newest frame.
+    #[default]
+    Native,
+    /// The `v4l` crate; needs the `v4l-fallback` cargo feature.
+    V4lCrate,
+}
+
 /// Capture configuration. Missing fields fall back to [`Default`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -21,6 +32,13 @@ pub struct CameraConfig {
     pub gain: Option<i32>,
     /// Use the camera's auto exposure instead of manual exposure.
     pub auto_exposure: bool,
+    /// `exposure_dynamic_framerate` (`V4L2_CID_EXPOSURE_AUTO_PRIORITY`).
+    /// `None` leaves the camera's setting untouched; vendors interpret it
+    /// differently, so only set it if your camera's frame rate needs it.
+    pub dynamic_framerate: Option<bool>,
+    pub backend: Backend,
+    /// Number of mmap buffers for the native backend (at least 2).
+    pub buffers: u32,
 }
 
 impl Default for CameraConfig {
@@ -29,11 +47,14 @@ impl Default for CameraConfig {
             device: "/dev/video0".to_owned(),
             width: 640,
             height: 480,
-            fps: 60,
+            fps: 30,
             format_preference: vec![PixelFormat::Gray8, PixelFormat::Yuyv],
             exposure: None,
             gain: None,
             auto_exposure: false,
+            dynamic_framerate: None,
+            backend: Backend::Native,
+            buffers: 3,
         }
     }
 }
@@ -133,9 +154,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_config_is_640x480_at_60() {
+    fn default_config_is_640x480_at_30() {
         let c = CameraConfig::default();
-        assert_eq!((c.width, c.height, c.fps), (640, 480, 60));
+        assert_eq!((c.width, c.height, c.fps), (640, 480, 30));
         assert_eq!(c.device, "/dev/video0");
         assert_eq!(
             c.format_preference,

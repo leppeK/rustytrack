@@ -1,6 +1,8 @@
 //! Device description types returned by [`crate::list_devices`] and
 //! [`crate::Camera::controls`].
 
+use std::time::Duration;
+
 /// A capture device and the formats it advertises.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeviceInfo {
@@ -17,11 +19,12 @@ pub struct DeviceInfo {
 pub struct FormatInfo {
     pub fourcc: [u8; 4],
     pub description: String,
-    /// Discrete frame sizes. Stepwise/continuous sizes are not enumerated.
+    /// Frame sizes. For stepwise/continuous ranges this lists the minimum,
+    /// maximum and the common sizes in between.
     pub sizes: Vec<SizeInfo>,
 }
 
-/// A discrete frame size with its supported frame intervals.
+/// A frame size with its supported frame intervals.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SizeInfo {
     pub width: u32,
@@ -57,4 +60,32 @@ pub struct ControlInfo {
     pub step: u64,
     pub default: i64,
     pub value: i64,
+}
+
+/// Delay between the driver timestamping a frame and it being dequeued,
+/// accumulated since the camera was opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LatencyStats {
+    /// Frames with a usable (monotonic) kernel timestamp.
+    pub frames: u64,
+    pub total: Duration,
+    pub max: Duration,
+    /// Buffers discarded because a newer one was already waiting.
+    pub stale: u64,
+}
+
+impl LatencyStats {
+    pub fn avg(&self) -> Duration {
+        match u32::try_from(self.frames) {
+            Ok(0) => Duration::ZERO,
+            Ok(n) => self.total / n,
+            Err(_) => Duration::from_secs_f64(self.total.as_secs_f64() / self.frames as f64),
+        }
+    }
+
+    pub fn record(&mut self, delay: Duration) {
+        self.frames += 1;
+        self.total += delay;
+        self.max = self.max.max(delay);
+    }
 }

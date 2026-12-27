@@ -2649,6 +2649,7 @@ dependencies = [
  "clap",
  "ctrlc",
  "env_logger",
+ "libc",
  "log",
  "rt-camera",
  "rt-core",
