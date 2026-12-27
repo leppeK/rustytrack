@@ -18,9 +18,13 @@ Read `PLAN.md` for the architecture. Hard rules:
 7. **Quality gate (must pass before reporting done):**
    ```sh
    nix shell nixpkgs#rustfmt nixpkgs#clippy -c sh -c \
-     'cargo fmt --all && cargo clippy -p <crate> --all-targets -- -D warnings && cargo test -p <crate>'
+     'cargo fmt -p <crate> && cargo clippy -p <crate> --all-targets -- -D warnings && cargo test -p <crate>'
    ```
 8. Tests: unit tests in-module; deterministic (seeded RNG); no hardware needed.
    Hardware-only paths get `#[ignore]` tests.
 9. No `unsafe` unless required for FFI/OS APIs; every `unsafe` block gets a `// SAFETY:` comment.
 10. Do not run `git commit`; the lead integrates.
+11. Other agents work in parallel in sibling crates. Create your crate with
+    `cargo new --lib crates/<name> --vcs none` and immediately fix its manifest so
+    the workspace never has a broken `Cargo.toml`. Ignore build errors in crates you don't own.
+12. Final report: public API summary, test list, any deviations / open issues (brief).
