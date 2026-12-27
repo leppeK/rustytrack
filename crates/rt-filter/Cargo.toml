@@ -1,0 +1,18 @@
+[package]
+name = "rt-filter"
+description = "Pose smoothing filters (Accela, One-Euro, EWMA, deadzone) for rustytrack"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rt-core.workspace = true
+serde = { version = "1.0.230", features = ["derive"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+toml = "0.8"
