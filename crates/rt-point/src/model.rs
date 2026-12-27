@@ -1,17 +1,16 @@
 //! IR point models (3-point clip and cap) and point-to-model correspondence.
 //!
-//! Model frame (cm): origin at the reference point, X right, Y up, Z toward
-//! the camera. Points are listed in opentrack order: `points[0]` is the
+//! Model frame (cm): origin at the reference point, X toward image right
+//! (the wearer's left for an unmirrored camera), Y up, Z out of the face
+//! (toward the camera at the neutral pose). This is the frame `rt-pnp` expects. Points are listed in opentrack order: `points[0]` is the
 //! reference (origin), `points[1]` is M01 and `points[2]` is M02.
 //!
 //! Geometry follows opentrack `tracker-pt/pt-api.cpp` (`PointModel::set_model`):
 //! - Clip: M01 = (0, top_y, -top_z), M02 = (0, -bottom_y, -bottom_z).
 //! - Cap:  M01 = (-x, -y, -z),       M02 = (x, -y, -z).
 //!
-//! Note: opentrack places these points at negative Z, i.e. behind the
-//! reference point in the Z-toward-camera frame above. We keep the opentrack
-//! values unchanged so the geometry matches its defaults; verify the sign
-//! against hardware before relying on it for translation.
+//! The clip's outer LEDs sit behind the protruding reference LED, hence
+//! negative Z.
 
 use rt_core::{Point2, Vec3};
 

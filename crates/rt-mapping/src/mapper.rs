@@ -89,8 +89,10 @@ impl Mapper {
             raw.z() - self.center_pos[2],
         ];
         let t = if self.config.relative_translation {
-            let m = mat_mul(&rot_y(-yaw), &rot_x(pitch_rad(pitch)));
-            mat_vec(&transpose(&m), &t)
+            // The rotation helpers use forward = -Z, rt-core uses forward = +Z.
+            let m = mat_mul(&rot_y(-yaw), &rot_x(pitch));
+            let r = mat_vec(&transpose(&m), &[t[0], t[1], -t[2]]);
+            [r[0], r[1], -r[2]]
         } else {
             t
         };
@@ -105,10 +107,6 @@ impl Mapper {
 }
 
 const IDENTITY: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-
-fn pitch_rad(pitch_deg: f64) -> f64 {
-    pitch_deg.to_radians()
-}
 
 fn rot_x(angle_deg: f64) -> Mat3 {
     let (s, c) = angle_deg.to_radians().sin_cos();
@@ -218,11 +216,24 @@ mod tests {
         };
         let mut m = Mapper::new(cfg);
         m.center(&Pose::ZERO);
-        // Head turned 90 degrees right; a world-space +X move then lies along
-        // the head's forward axis, so its sideways component becomes zero.
+        // Head turned 90 degrees right; a world-space +X (right) move then lies
+        // along the head's forward axis (+Z in rt-core).
         let out = m.map(&Pose::new(90.0, 0.0, 0.0, 5.0, 0.0, 0.0));
         assert!(out.x().abs() < 1e-9);
-        assert!((out.z().abs() - 5.0).abs() < 1e-9);
+        assert!((out.z() - 5.0).abs() < 1e-9, "{out:?}");
+    }
+
+    #[test]
+    fn relative_translation_forward_stays_forward() {
+        let cfg = MappingConfig {
+            relative_translation: true,
+            ..Default::default()
+        };
+        let m = Mapper::new(cfg);
+        // Looking up 90 degrees: moving the head up is moving along the gaze.
+        let out = m.map(&Pose::new(0.0, 90.0, 0.0, 0.0, 5.0, 0.0));
+        assert!(out.y().abs() < 1e-9);
+        assert!((out.z() - 5.0).abs() < 1e-9, "{out:?}");
     }
 
     #[test]
