@@ -26,11 +26,8 @@ pub(crate) mod controls {
     use crate::config::CameraConfig;
     use rt_core::Result;
 
-    pub const GAIN: u32 = 0x0098_0913;
-    pub const EXPOSURE_AUTO: u32 = 0x009a_0901;
-    pub const EXPOSURE_ABSOLUTE: u32 = 0x009a_0902;
-    /// `V4L2_CID_EXPOSURE_AUTO_PRIORITY` (`exposure_dynamic_framerate`).
-    pub const EXPOSURE_AUTO_PRIORITY: u32 = 0x009a_0903;
+    use crate::types::ControlInfo;
+    pub use crate::types::cid::*;
     /// `V4L2_EXPOSURE_AUTO`
     const MODE_AUTO: i64 = 0;
     /// `V4L2_EXPOSURE_MANUAL`
@@ -44,7 +41,28 @@ pub(crate) mod controls {
     }
 
     /// Apply the exposure and gain settings of `config`, warning on failure.
-    pub fn apply(config: &CameraConfig, name: &str, mut set: impl FnMut(u32, i64) -> Result<()>) {
+    /// Clamp `value` to the control's range (if known), warning when it changes.
+    pub fn clamp(ranges: &[ControlInfo], name: &str, id: u32, what: &str, value: i64) -> i64 {
+        match ranges.iter().find(|c| c.id == id) {
+            Some(c) if c.min <= c.max && !(c.min..=c.max).contains(&value) => {
+                let v = value.clamp(c.min, c.max);
+                log::warn!(
+                    "{name}: {what} {value} out of range {}..={}, using {v}",
+                    c.min,
+                    c.max
+                );
+                v
+            }
+            _ => value,
+        }
+    }
+
+    pub fn apply(
+        config: &CameraConfig,
+        name: &str,
+        ranges: &[ControlInfo],
+        mut set: impl FnMut(u32, i64) -> Result<()>,
+    ) {
         let warn = |what: &str, r: Result<()>| {
             if let Err(e) = r {
                 log::warn!("{name}: could not set {what}: {e}");
@@ -58,7 +76,8 @@ pub(crate) mod controls {
             warn("manual exposure", manual_exposure(name, &mut set));
         }
         if let Some(exposure) = config.exposure {
-            warn("exposure", set(EXPOSURE_ABSOLUTE, exposure.into()));
+            let v = clamp(ranges, name, EXPOSURE_ABSOLUTE, "exposure", exposure.into());
+            warn("exposure", set(EXPOSURE_ABSOLUTE, v));
         }
         // Left alone unless configured: firmware disagrees on its meaning
         // (the Delan Cam drops from 30 to 6 fps when it is set to 0).
@@ -69,7 +88,8 @@ pub(crate) mod controls {
             );
         }
         if let Some(gain) = config.gain {
-            warn("gain", set(GAIN, gain.into()));
+            let v = clamp(ranges, name, GAIN, "gain", gain.into());
+            warn("gain", set(GAIN, v));
         }
     }
 }
@@ -212,5 +232,28 @@ mod tests {
             ..Default::default()
         };
         assert!(matches!(Camera::open(&config), Err(Error::Unsupported(_))));
+    }
+}
+
+#[cfg(test)]
+mod clamp_tests {
+    use super::controls::{EXPOSURE_ABSOLUTE, clamp};
+    use crate::ControlInfo;
+
+    #[test]
+    fn clamps_to_reported_range() {
+        let r = [ControlInfo {
+            id: EXPOSURE_ABSOLUTE,
+            name: "exposure".into(),
+            min: 156,
+            max: 5000,
+            step: 1,
+            default: 625,
+            value: 625,
+        }];
+        assert_eq!(clamp(&r, "cam", EXPOSURE_ABSOLUTE, "exposure", -1000), 156);
+        assert_eq!(clamp(&r, "cam", EXPOSURE_ABSOLUTE, "exposure", 9000), 5000);
+        assert_eq!(clamp(&r, "cam", EXPOSURE_ABSOLUTE, "exposure", 300), 300);
+        assert_eq!(clamp(&[], "cam", EXPOSURE_ABSOLUTE, "exposure", -5), -5);
     }
 }

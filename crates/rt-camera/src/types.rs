@@ -12,6 +12,23 @@ pub struct DeviceInfo {
     pub driver: String,
     pub bus: String,
     pub formats: Vec<FormatInfo>,
+    /// Controls with their valid ranges (empty if they couldn't be queried).
+    pub controls: Vec<ControlInfo>,
+}
+
+impl DeviceInfo {
+    pub fn control(&self, id: u32) -> Option<&ControlInfo> {
+        self.controls.iter().find(|c| c.id == id)
+    }
+}
+
+/// V4L2 control IDs used by rustytrack (`linux/v4l2-controls.h`).
+pub mod cid {
+    pub const GAIN: u32 = 0x0098_0913;
+    pub const EXPOSURE_AUTO: u32 = 0x009a_0901;
+    pub const EXPOSURE_ABSOLUTE: u32 = 0x009a_0902;
+    /// `V4L2_CID_EXPOSURE_AUTO_PRIORITY` (`exposure_dynamic_framerate`).
+    pub const EXPOSURE_AUTO_PRIORITY: u32 = 0x009a_0903;
 }
 
 /// A pixel format (fourcc) offered by a device.

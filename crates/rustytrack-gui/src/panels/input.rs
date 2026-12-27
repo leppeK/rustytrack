@@ -1,4 +1,5 @@
 use eframe::egui::{self, DragValue};
+use rt_camera::ControlInfo;
 use rt_camera::{CameraConfig, DeviceInfo};
 use rt_pipeline::profile::{InputConfig, ModelConfig, ModelKind};
 use rt_tracker_pt::PointTrackerConfig;
@@ -117,10 +118,16 @@ impl InputState {
             ui.checkbox(&mut c.auto_exposure, "");
             ui.end_row();
             ui.label("Exposure");
-            ui.add_enabled_ui(!c.auto_exposure, |ui| optional(ui, &mut c.exposure, 100));
+            let dev = list.iter().find(|d| d.path == c.device);
+            let ctl = |id| dev.and_then(|d| d.control(id));
+            let exposure = ctl(rt_camera::types::cid::EXPOSURE_ABSOLUTE);
+            let gain = ctl(rt_camera::types::cid::GAIN);
+            ui.add_enabled_ui(!c.auto_exposure, |ui| {
+                optional(ui, &mut c.exposure, exposure)
+            });
             ui.end_row();
             ui.label("Gain");
-            optional(ui, &mut c.gain, 0);
+            optional(ui, &mut c.gain, gain);
             ui.end_row();
         });
         if let Err(e) = devices {
@@ -152,16 +159,29 @@ fn modes(devices: &[DeviceInfo], path: &str) -> Vec<(u32, u32, u32)> {
 }
 
 /// A checkbox-guarded driver value; unchecked keeps the camera's setting.
-fn optional(ui: &mut egui::Ui, value: &mut Option<i32>, initial: i32) {
+/// Optional camera control. With a known range it is a slider limited to
+/// that range; unsupported controls are shown as such.
+fn optional(ui: &mut egui::Ui, value: &mut Option<i32>, info: Option<&ControlInfo>) {
     ui.horizontal(|ui| {
+        let Some(info) = info else {
+            ui.weak("not supported by this camera");
+            return;
+        };
+        let (min, max) = (clamp_i32(info.min), clamp_i32(info.max));
         let mut set = value.is_some();
         if ui.checkbox(&mut set, "set").changed() {
-            *value = set.then_some(initial);
+            *value = set.then_some(clamp_i32(info.value).clamp(min, max));
         }
         if let Some(v) = value {
-            ui.add(DragValue::new(v));
+            *v = (*v).clamp(min, max);
+            ui.add(egui::Slider::new(v, min..=max).logarithmic(max > 1000));
+            ui.weak(format!("default {}", info.default));
         }
     });
+}
+
+fn clamp_i32(v: i64) -> i32 {
+    v.clamp(i32::MIN.into(), i32::MAX.into()) as i32
 }
 
 fn model_ui(ui: &mut egui::Ui, m: &mut ModelConfig) {

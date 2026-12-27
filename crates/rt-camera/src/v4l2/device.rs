@@ -297,6 +297,7 @@ pub fn list_devices() -> Result<Vec<DeviceInfo>> {
                 driver: c_string(&cap.driver),
                 bus: c_string(&cap.bus_info),
                 formats: dev.formats(),
+                controls: dev.controls(),
             })
         })
         .collect())

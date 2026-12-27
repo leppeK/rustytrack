@@ -242,7 +242,10 @@ impl Camera {
             next_sequence: 0,
             latency: LatencyStats::default(),
         };
-        controls::apply(config, &cam.name, |id, v| cam.dev.set_control(id, v));
+        let ranges = cam.dev.controls();
+        controls::apply(config, &cam.name, &ranges, |id, v| {
+            cam.dev.set_control(id, v)
+        });
         Ok(cam)
     }
 

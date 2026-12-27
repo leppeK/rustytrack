@@ -145,7 +145,8 @@ impl Camera {
             frame: Vec::with_capacity((stride * fmt.height) as usize),
             streaming: false,
         };
-        controls::apply(config, &cam.name, |id, v| cam.set_control(id, v));
+        let ranges = cam.controls();
+        controls::apply(config, &cam.name, &ranges, |id, v| cam.set_control(id, v));
         Ok(cam)
     }
 
