@@ -1,8 +1,10 @@
-use std::io::{BufRead, Write};
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+mod term;
 
 use clap::{Parser, Subcommand};
 use rt_core::{Error, Pose, Result};
@@ -290,28 +292,28 @@ fn track(profile: &Profile, print: bool) -> Result<()> {
             .map_err(|e| Error::Other(e.to_string()))?;
     }
 
-    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let _raw = term::RawMode::enable();
+    let (tx, rx) = std::sync::mpsc::channel::<u8>();
     std::thread::spawn(move || {
-        for line in std::io::stdin().lock().lines().map_while(|l| l.ok()) {
-            if tx.send(line).is_err() {
+        for byte in std::io::stdin().lock().bytes().map_while(|b| b.ok()) {
+            if tx.send(byte).is_err() {
                 break;
             }
         }
     });
-    eprintln!("tracking — c = centre, t = toggle, f = freeze, q = quit");
+    eprintln!("tracking — keys: c = centre, t = toggle, f = freeze, q = quit");
 
     let mut stdout = std::io::stdout();
     let preview = handle.preview();
     let mut frame = rt_tracker_pt::PreviewFrame::default();
     while !quit.load(Ordering::SeqCst) && handle.is_running() {
-        while let Ok(line) = rx.try_recv() {
-            match line.trim() {
-                "c" => handle.send(Command::Center),
-                "t" => handle.send(Command::ToggleEnabled),
-                "f" => handle.send(Command::ToggleFrozen),
-                "q" => quit.store(true, Ordering::SeqCst),
-                "" => {}
-                other => eprintln!("unknown command {other:?}"),
+        while let Ok(key) = rx.try_recv() {
+            match key.to_ascii_lowercase() {
+                b'c' => handle.send(Command::Center),
+                b't' => handle.send(Command::ToggleEnabled),
+                b'f' => handle.send(Command::ToggleFrozen),
+                b'q' | 0x1b => quit.store(true, Ordering::SeqCst),
+                _ => {}
             }
         }
         if print {
@@ -338,7 +340,7 @@ fn track(profile: &Profile, print: bool) -> Result<()> {
             );
             let _ = stdout.flush();
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(20));
     }
     if print {
         println!();
