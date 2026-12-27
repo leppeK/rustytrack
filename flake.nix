@@ -42,11 +42,11 @@
       apps = forAll (pkgs: {
         default = {
           type = "app";
-          program = "${self.packages.${pkgs.system}.rustytrack}/bin/rustytrack";
+          program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.rustytrack}/bin/rustytrack";
         };
         gui = {
           type = "app";
-          program = "${self.packages.${pkgs.system}.rustytrack}/bin/rustytrack-gui";
+          program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.rustytrack}/bin/rustytrack-gui";
         };
       });
 
