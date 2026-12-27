@@ -80,7 +80,9 @@ impl Mapper {
 
     pub fn map(&self, raw: &Pose) -> Mapped {
         let r_raw = rot_from_angles(raw.yaw(), raw.pitch(), raw.roll());
-        let r_rel = mat_mul(&transpose(&self.center_rot), &r_raw);
+        // World-frame delta: turning after centring while looking slightly
+        // down stays a pure yaw instead of leaking into roll.
+        let r_rel = mat_mul(&r_raw, &transpose(&self.center_rot));
         let (yaw, pitch, roll) = angles_from_rot(&r_rel);
 
         let t = [
@@ -190,6 +192,14 @@ mod tests {
         let out = m.map(&Pose::new(50.0, 0.0, 0.0, 0.0, 0.0, 0.0));
         assert!((out.yaw() - 20.0).abs() < 1e-9);
         assert!(out.pitch().abs() < 1e-9 && out.roll().abs() < 1e-9);
+    }
+
+    #[test]
+    fn centering_while_pitched_keeps_yaw_pure() {
+        let mut m = Mapper::new(MappingConfig::default());
+        m.center(&Pose::new(10.0, 5.0, 0.0, 0.0, 0.0, 0.0));
+        let out = m.map(&Pose::new(35.0, 5.0, 0.0, 0.0, 0.0, 0.0));
+        assert_pose_near(&out, &Pose::new(25.0, 0.0, 0.0, 0.0, 0.0, 0.0), 1e-9);
     }
 
     #[test]

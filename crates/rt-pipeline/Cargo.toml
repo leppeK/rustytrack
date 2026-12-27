@@ -1,0 +1,25 @@
+[package]
+name = "rt-pipeline"
+description = "rustytrack tracking pipeline: source -> filter -> mapping -> outputs, plus profiles"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+log = "0.4.35"
+rt-camera.workspace = true
+rt-core.workspace = true
+rt-filter.workspace = true
+rt-mapping.workspace = true
+rt-output-joystick.workspace = true
+rt-point.workspace = true
+rt-shm.workspace = true
+rt-tracker-pt.workspace = true
+rt-udp.workspace = true
+serde = { version = "1.0.230", features = ["derive"] }
+toml = "1.2.3"
+
+[lints]
+workspace = true

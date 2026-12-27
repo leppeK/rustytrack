@@ -1,0 +1,329 @@
+//! The tracking pipeline: raw [`PoseSource`] → [`Filter`] → [`Mapper`]
+//! (centering + curves) → every [`Output`], on its own thread, controlled
+//! through [`PipelineHandle`].
+
+pub mod profile;
+
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use rt_core::{Filter, Output, Pose, PoseSource, Result};
+use rt_mapping::{Mapper, MappingConfig};
+
+pub use profile::Profile;
+
+/// Writes the final pose into the shared pose file ([`rt_shm`]).
+pub struct ShmOutput(rt_shm::Writer);
+
+impl ShmOutput {
+    pub fn create(path: &std::path::Path) -> Result<Self> {
+        Ok(Self(rt_shm::Writer::create(path)?))
+    }
+}
+
+impl Output for ShmOutput {
+    fn name(&self) -> &str {
+        "shm"
+    }
+    fn write(&mut self, pose: &Pose) -> Result<()> {
+        self.0.write(pose, rt_shm::FLAG_TRACKING);
+        Ok(())
+    }
+}
+
+pub enum Command {
+    /// Use the next valid raw pose as the zero reference.
+    Center,
+    /// Enable/disable output (disabled sends the neutral pose).
+    SetEnabled(bool),
+    ToggleEnabled,
+    /// Hold the current output pose.
+    SetFrozen(bool),
+    ToggleFrozen,
+    SetMapping(Box<MappingConfig>),
+    SetFilter(Box<dyn Filter>),
+    Stop,
+}
+
+/// Snapshot of the pipeline for UIs.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Status {
+    pub raw: Pose,
+    pub output: Pose,
+    pub tracking: bool,
+    pub enabled: bool,
+    pub frozen: bool,
+    /// Poses per second from the source (smoothed).
+    pub rate_hz: f64,
+    /// Source pose timestamp → outputs written.
+    pub latency: Duration,
+}
+
+pub struct Pipeline {
+    source: Box<dyn PoseSource>,
+    filter: Box<dyn Filter>,
+    mapper: Mapper,
+    outputs: Vec<Box<dyn Output>>,
+}
+
+impl Pipeline {
+    pub fn new(
+        source: Box<dyn PoseSource>,
+        filter: Box<dyn Filter>,
+        mapping: MappingConfig,
+        outputs: Vec<Box<dyn Output>>,
+    ) -> Self {
+        Self {
+            source,
+            filter,
+            mapper: Mapper::new(mapping),
+            outputs,
+        }
+    }
+
+    pub fn from_profile(profile: &Profile) -> Result<Self> {
+        Ok(Self::new(
+            profile.build_input()?,
+            rt_filter::build(&profile.filter),
+            profile.mapping.clone(),
+            profile.build_outputs(),
+        ))
+    }
+
+    /// Start the pipeline thread.
+    pub fn spawn(self) -> Result<PipelineHandle> {
+        let (tx, rx) = mpsc::channel();
+        let status = Arc::new(Mutex::new(Status {
+            enabled: true,
+            ..Default::default()
+        }));
+        let st = status.clone();
+        let thread = std::thread::Builder::new()
+            .name("rustytrack-pipeline".into())
+            .spawn(move || self.run(rx, st))?;
+        Ok(PipelineHandle {
+            tx,
+            status,
+            thread: Some(thread),
+        })
+    }
+
+    fn run(mut self, rx: Receiver<Command>, status: Arc<Mutex<Status>>) -> Result<()> {
+        self.source.start()?;
+        let mut st = Status {
+            enabled: true,
+            ..Default::default()
+        };
+        let mut center_pending = true;
+        let mut last_ts: Option<Instant> = None;
+        let mut last_out = Pose::ZERO;
+
+        loop {
+            loop {
+                match rx.try_recv() {
+                    Ok(Command::Stop) | Err(TryRecvError::Disconnected) => {
+                        self.source.stop()?;
+                        return Ok(());
+                    }
+                    Ok(cmd) => self.apply(cmd, &mut st, &mut center_pending),
+                    Err(TryRecvError::Empty) => break,
+                }
+            }
+
+            let sample = match self.source.poll(Duration::from_millis(50)) {
+                Ok(s) => s,
+                Err(rt_core::Error::Timeout) => None,
+                Err(e) => {
+                    log::error!("pose source: {e}");
+                    std::thread::sleep(Duration::from_millis(250));
+                    None
+                }
+            };
+
+            st.tracking = sample.is_some();
+            if let Some(tp) = sample {
+                let dt = last_ts.map_or(1.0 / 60.0, |t| {
+                    tp.timestamp.saturating_duration_since(t).as_secs_f64()
+                });
+                last_ts = Some(tp.timestamp);
+                if dt > 0.0 {
+                    st.rate_hz = st.rate_hz * 0.9 + 0.1 / dt;
+                }
+                st.raw = tp.pose;
+                let filtered = self.filter.filter(&tp.pose, dt.max(1e-4));
+                if center_pending {
+                    self.mapper.center(&filtered);
+                    center_pending = false;
+                }
+                if !st.frozen {
+                    last_out = self.mapper.map(&filtered);
+                }
+            }
+
+            // Keep writing while lost so outputs hold the last pose.
+            let out = if st.enabled { last_out } else { Pose::ZERO };
+            for o in &mut self.outputs {
+                if let Err(e) = o.write(&out) {
+                    log::debug!("output {}: {e}", o.name());
+                }
+            }
+            st.output = out;
+            if let Some(ts) = last_ts {
+                st.latency = ts.elapsed();
+            }
+            if let Ok(mut s) = status.lock() {
+                *s = st;
+            }
+        }
+    }
+
+    fn apply(&mut self, cmd: Command, st: &mut Status, center_pending: &mut bool) {
+        match cmd {
+            Command::Center => *center_pending = true,
+            Command::SetEnabled(e) => st.enabled = e,
+            Command::ToggleEnabled => st.enabled = !st.enabled,
+            Command::SetFrozen(f) => st.frozen = f,
+            Command::ToggleFrozen => st.frozen = !st.frozen,
+            Command::SetMapping(m) => {
+                let center = st.raw;
+                self.mapper = Mapper::new(*m);
+                self.mapper.center(&center);
+            }
+            Command::SetFilter(f) => self.filter = f,
+            Command::Stop => unreachable!("handled by run loop"),
+        }
+    }
+}
+
+pub struct PipelineHandle {
+    tx: Sender<Command>,
+    status: Arc<Mutex<Status>>,
+    thread: Option<JoinHandle<Result<()>>>,
+}
+
+impl PipelineHandle {
+    pub fn send(&self, cmd: Command) {
+        let _ = self.tx.send(cmd);
+    }
+
+    pub fn status(&self) -> Status {
+        self.status.lock().map(|s| *s).unwrap_or_default()
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.thread.as_ref().is_some_and(|t| !t.is_finished())
+    }
+
+    /// Stop and join; returns the pipeline thread's result.
+    pub fn stop(mut self) -> Result<()> {
+        self.shutdown()
+    }
+
+    fn shutdown(&mut self) -> Result<()> {
+        let _ = self.tx.send(Command::Stop);
+        match self.thread.take().map(|t| t.join()) {
+            Some(Ok(r)) => r,
+            Some(Err(_)) => Err(rt_core::Error::Other("pipeline thread panicked".into())),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for PipelineHandle {
+    fn drop(&mut self) {
+        let _ = self.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rt_core::TimedPose;
+
+    struct Scripted(Arc<Mutex<Option<Pose>>>);
+    impl PoseSource for Scripted {
+        fn name(&self) -> &str {
+            "scripted"
+        }
+        fn start(&mut self) -> Result<()> {
+            Ok(())
+        }
+        fn stop(&mut self) -> Result<()> {
+            Ok(())
+        }
+        fn poll(&mut self, _: Duration) -> Result<Option<TimedPose>> {
+            std::thread::sleep(Duration::from_millis(2));
+            Ok((*self.0.lock().unwrap()).map(|pose| TimedPose {
+                pose,
+                timestamp: Instant::now(),
+            }))
+        }
+    }
+
+    struct Capture(Arc<Mutex<Pose>>);
+    impl Output for Capture {
+        fn name(&self) -> &str {
+            "capture"
+        }
+        fn write(&mut self, pose: &Pose) -> Result<()> {
+            *self.0.lock().unwrap() = *pose;
+            Ok(())
+        }
+    }
+
+    struct Identity;
+    impl Filter for Identity {
+        fn filter(&mut self, p: &Pose, _: f64) -> Pose {
+            *p
+        }
+        fn reset(&mut self) {}
+    }
+
+    fn wait_for(cond: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !cond() {
+            assert!(start.elapsed() < Duration::from_secs(2), "timed out");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn centers_on_first_pose_then_tracks_and_controls() {
+        let input = Arc::new(Mutex::new(Some(Pose::new(10.0, 0.0, 0.0, 1.0, 2.0, -60.0))));
+        let out = Arc::new(Mutex::new(Pose::new(9.0, 9.0, 9.0, 9.0, 9.0, 9.0)));
+        let h = Pipeline::new(
+            Box::new(Scripted(input.clone())),
+            Box::new(Identity),
+            MappingConfig::default(),
+            vec![Box::new(Capture(out.clone()))],
+        )
+        .spawn()
+        .unwrap();
+
+        // Auto-centred on the first pose.
+        wait_for(|| out.lock().unwrap().0.iter().all(|v| v.abs() < 1e-9));
+
+        *input.lock().unwrap() = Some(Pose::new(30.0, 0.0, 0.0, 1.0, 2.0, -60.0));
+        wait_for(|| (out.lock().unwrap().yaw() - 20.0).abs() < 1e-6);
+        assert!(h.status().tracking);
+
+        // Lost tracking holds the last pose.
+        *input.lock().unwrap() = None;
+        wait_for(|| !h.status().tracking);
+        assert!((out.lock().unwrap().yaw() - 20.0).abs() < 1e-6);
+
+        // Disabled sends neutral.
+        h.send(Command::ToggleEnabled);
+        wait_for(|| out.lock().unwrap().yaw() == 0.0);
+        h.send(Command::ToggleEnabled);
+
+        // Re-centre.
+        *input.lock().unwrap() = Some(Pose::new(30.0, 0.0, 0.0, 1.0, 2.0, -60.0));
+        h.send(Command::Center);
+        wait_for(|| out.lock().unwrap().yaw().abs() < 1e-6 && h.status().tracking);
+
+        h.stop().unwrap();
+    }
+}

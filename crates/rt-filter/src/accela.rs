@@ -150,6 +150,7 @@ impl Filter for Accela {
             (0usize, self.config.rot, &ROT_GAINS[..]),
             (3usize, self.config.pos, &POS_GAINS[..]),
         ];
+        let mut raw = [0.0; 3];
         let mut out = self.last;
         for (start, cfg, table) in groups {
             for (k, dk) in deltas.iter_mut().enumerate() {
@@ -159,6 +160,7 @@ impl Filter for Accela {
                 } else {
                     input.0[i] - self.last.0[i]
                 };
+                raw[k] = d;
                 let d = if d.abs() > cfg.deadzone {
                     d - sign(d) * cfg.deadzone
                 } else {
@@ -169,7 +171,9 @@ impl Filter for Accela {
             group_speeds(&deltas, table, &mut speeds);
             for (k, speed) in speeds.iter().enumerate() {
                 let i = start + k;
-                out.0[i] = self.last.0[i] + speed * dt;
+                // Never step past the input (avoids oscillation at low rates).
+                let step = (speed * dt).clamp(-raw[k].abs(), raw[k].abs());
+                out.0[i] = self.last.0[i] + step;
                 if i < 3 {
                     out.0[i] = wrap_deg(out.0[i]);
                 }

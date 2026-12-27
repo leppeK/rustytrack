@@ -1,0 +1,24 @@
+[package]
+name = "rustytrack"
+description = "Lightweight 6DoF head tracking for flight and racing sims"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+ctrlc = "3.5.4"
+env_logger = "0.11.13"
+log = "0.4.35"
+rt-camera.workspace = true
+rt-core.workspace = true
+rt-pipeline.workspace = true
+rt-platform.workspace = true
+rt-shm.workspace = true
+rt-udp.workspace = true
+rt-output-joystick.workspace = true
+
+[lints]
+workspace = true
