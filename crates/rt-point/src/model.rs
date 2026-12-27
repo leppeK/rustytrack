@@ -6,11 +6,13 @@
 //! reference (origin), `points[1]` is M01 and `points[2]` is M02.
 //!
 //! Geometry follows opentrack `tracker-pt/pt-api.cpp` (`PointModel::set_model`):
-//! - Clip: M01 = (0, top_y, -top_z), M02 = (0, -bottom_y, -bottom_z).
-//! - Cap:  M01 = (-x, -y, -z),       M02 = (x, -y, -z).
+//! - Clip: M01 = (0, top_y, top_z), M02 = (0, -bottom_y, bottom_z).
+//! - Cap:  M01 = (-x, -y, z),       M02 = (x, -y, z).
 //!
-//! The clip's outer LEDs sit behind the protruding reference LED, hence
-//! negative Z.
+//! opentrack's model Z points away from the camera; ours points towards it,
+//! so its Z values are negated. Verified on a DelanClip: the outer LEDs are
+//! closer to the camera than the reference LED (with the opposite sign, yaw
+//! and pitch came out inverted while roll was correct).
 
 use rt_core::{Point2, Vec3};
 
@@ -33,15 +35,15 @@ pub struct PointModel {
 }
 
 impl PointModel {
-    /// opentrack "Clip": reference at origin, top LED at `(0, top_y, -top_z)`,
-    /// bottom LED at `(0, -bottom_y, -bottom_z)`. Dimensions in cm.
+    /// opentrack "Clip": reference at origin, top LED at `(0, top_y, top_z)`,
+    /// bottom LED at `(0, -bottom_y, bottom_z)`. Dimensions in cm.
     pub fn clip(top_y: f64, top_z: f64, bottom_y: f64, bottom_z: f64) -> Self {
         Self {
             kind: ModelKind::Clip,
             points: [
                 [0.0, 0.0, 0.0],
-                [0.0, top_y, -top_z],
-                [0.0, -bottom_y, -bottom_z],
+                [0.0, top_y, top_z],
+                [0.0, -bottom_y, bottom_z],
                 [0.0; 3],
             ],
             count: 3,
@@ -49,11 +51,11 @@ impl PointModel {
         }
     }
 
-    /// opentrack "Cap": reference at origin, LEDs at `(-x, -y, -z)` and `(x, -y, -z)`. Dimensions in cm.
+    /// opentrack "Cap": reference at origin, LEDs at `(-x, -y, z)` and `(x, -y, z)`. Dimensions in cm.
     pub fn cap(x: f64, y: f64, z: f64) -> Self {
         Self {
             kind: ModelKind::Cap,
-            points: [[0.0, 0.0, 0.0], [-x, -y, -z], [x, -y, -z], [0.0; 3]],
+            points: [[0.0, 0.0, 0.0], [-x, -y, z], [x, -y, z], [0.0; 3]],
             count: 3,
             head_offset: [0.0; 3],
         }
@@ -187,21 +189,21 @@ mod tests {
     }
 
     #[test]
-    fn clip_matches_opentrack_geometry() {
+    fn clip_is_opentrack_geometry_with_z_towards_camera() {
         let m = PointModel::clip(4.0, 3.0, 7.0, 8.0);
         assert_eq!(m.points[0], [0.0, 0.0, 0.0]);
-        assert_eq!(m.points[1], [0.0, 4.0, -3.0]);
-        assert_eq!(m.points[2], [0.0, -7.0, -8.0]);
+        assert_eq!(m.points[1], [0.0, 4.0, 3.0]);
+        assert_eq!(m.points[2], [0.0, -7.0, 8.0]);
         assert_eq!(m.count, 3);
         assert_eq!(m.head_offset, [0.0; 3]);
     }
 
     #[test]
-    fn cap_matches_opentrack_geometry() {
+    fn cap_is_opentrack_geometry_with_z_towards_camera() {
         let m = PointModel::cap(4.0, 6.0, 10.0);
         assert_eq!(m.points[0], [0.0, 0.0, 0.0]);
-        assert_eq!(m.points[1], [-4.0, -6.0, -10.0]);
-        assert_eq!(m.points[2], [4.0, -6.0, -10.0]);
+        assert_eq!(m.points[1], [-4.0, -6.0, 10.0]);
+        assert_eq!(m.points[2], [4.0, -6.0, 10.0]);
     }
 
     #[test]

@@ -172,7 +172,7 @@ fn scene_tracker(
 }
 
 /// Sanity check of the synthetic renderer's conventions against physics:
-/// turning the head right (yaw +) moves the protruding reference LED towards
+/// turning the head right (yaw +) moves the forward-most LEDs towards
 /// image-left relative to the LEDs behind it (unmirrored camera faces user).
 #[test]
 fn renderer_matches_physical_convention() {
@@ -182,7 +182,9 @@ fn renderer_matches_physical_convention() {
     let p0 = SyntheticCam::project(&m, &base);
     let p1 = SyntheticCam::project(&m, &right);
     assert!((p0[0].x - p0[2].x).abs() < 1e-6);
-    assert!(p1[0].x < p1[2].x, "ref LED should move image-left: {p1:?}");
+    // The outer LEDs are closer to the camera than the reference LED, so they
+    // move image-left relative to it (verified on a real DelanClip).
+    assert!(p1[2].x < p1[0].x, "bottom LED should move image-left: {p1:?}");
     // Moving right (x +) moves everything to image-left.
     let moved = SyntheticCam::project(&m, &Pose::new(0.0, 0.0, 0.0, 5.0, 0.0, -60.0));
     assert!(moved[0].x < p0[0].x);
