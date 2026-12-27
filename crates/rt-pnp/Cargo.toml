@@ -8,8 +8,6 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-arrayvec = "0.7.9"
-nalgebra = "0.33.3"
 rt-core.workspace = true
 
 [lints]

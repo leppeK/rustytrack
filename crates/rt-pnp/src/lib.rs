@@ -17,16 +17,16 @@
 // Negated comparisons are deliberate: NaN must take the rejecting branch.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+mod math;
 mod p3p;
 mod pose;
 mod refine;
 
-pub use p3p::p3p;
+pub use p3p::{Solutions, p3p};
 pub use pose::transform_to_pose;
 pub use refine::{refine, reprojection_rms};
 
-use arrayvec::ArrayVec;
-use nalgebra::{Matrix3, Vector3};
+use math::{Mat3, Vec3 as V3};
 use rt_core::{RigidTransform, Vec3};
 
 const SOLVE_ITERS: usize = 20;
@@ -68,22 +68,21 @@ pub fn solve(
     let run = |init: &RigidTransform| refine(model, bearings, init, SOLVE_ITERS);
 
     let best = if model.len() > 3 {
-        let refined: ArrayVec<(f64, RigidTransform), 4> = candidates
+        candidates
             .iter()
             .map(|c| {
                 let t = run(c);
                 (reprojection_rms(model, bearings, &t), t)
             })
-            .collect();
-        refined
-            .into_iter()
             .filter(|(e, _)| e.is_finite())
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, t)| t)
     } else if let Some(prev) = prev {
         // trace(R * Rprev^T) grows as the angle between them shrinks.
-        let p = matrix(&prev.rotation);
-        let closeness = |c: &RigidTransform| matrix(&c.rotation).dot(&p);
+        let closeness = |c: &RigidTransform| {
+            let rows = c.rotation.iter().zip(&prev.rotation);
+            rows.map(|(a, b)| V3(*a).dot(V3(*b))).sum::<f64>()
+        };
         candidates
             .iter()
             .max_by(|a, b| closeness(a).total_cmp(&closeness(b)))
@@ -101,18 +100,10 @@ pub fn solve(
     })
 }
 
-fn vector(v: &Vec3) -> Vector3<f64> {
-    Vector3::new(v[0], v[1], v[2])
-}
-
-fn matrix(m: &rt_core::Mat3) -> Matrix3<f64> {
-    Matrix3::from_fn(|r, c| m[r][c])
-}
-
-fn transform(r: &Matrix3<f64>, t: &Vector3<f64>) -> RigidTransform {
+fn transform(r: &Mat3, t: V3) -> RigidTransform {
     RigidTransform {
-        rotation: std::array::from_fn(|i| std::array::from_fn(|j| r[(i, j)])),
-        translation: [t.x, t.y, t.z],
+        rotation: r.0,
+        translation: t.0,
     }
 }
 

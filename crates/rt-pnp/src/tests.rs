@@ -3,7 +3,7 @@ use rand_chacha::ChaCha8Rng;
 use rt_core::{CameraIntrinsics, Point2};
 
 use super::*;
-use nalgebra::Rotation3;
+use crate::math::{Mat3, Vec3 as V3};
 
 const CAP: [Vec3; 4] = [
     [-8.0, 0.0, 0.0],
@@ -15,11 +15,11 @@ const CLIP: [Vec3; 3] = [[0.0, 6.0, -3.0], [0.0, 0.0, 3.0], [0.0, -5.0, -1.0]];
 
 /// Ground truth built from head angles, independently of `transform_to_pose`.
 fn head(yaw: f64, pitch: f64, roll: f64, t: Vec3) -> RigidTransform {
-    let c = Matrix3::from_diagonal(&Vector3::new(1.0, -1.0, -1.0));
-    let q = Rotation3::from_axis_angle(&Vector3::y_axis(), -yaw.to_radians())
-        * Rotation3::from_axis_angle(&Vector3::x_axis(), -pitch.to_radians())
-        * Rotation3::from_axis_angle(&Vector3::z_axis(), roll.to_radians());
-    transform(&(c * q.matrix()), &vector(&t))
+    let c = Mat3([[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]]);
+    let q = Mat3::exp(V3::new(0.0, -yaw.to_radians(), 0.0))
+        * Mat3::exp(V3::new(-pitch.to_radians(), 0.0, 0.0))
+        * Mat3::exp(V3::new(0.0, 0.0, roll.to_radians()));
+    transform(&(c * q), V3(t))
 }
 
 fn random_pose(rng: &mut ChaCha8Rng) -> RigidTransform {
@@ -45,17 +45,24 @@ fn observe<const N: usize>(model: &[Vec3; N], t: &RigidTransform) -> [[f64; 2]; 
 
 /// Largest absolute difference over all matrix and translation entries.
 fn error(a: &RigidTransform, b: &RigidTransform) -> f64 {
-    let rot = (matrix(&a.rotation) - matrix(&b.rotation)).amax();
-    rot.max((vector(&a.translation) - vector(&b.translation)).amax())
+    let rot = a
+        .rotation
+        .as_flattened()
+        .iter()
+        .zip(b.rotation.as_flattened());
+    let trans = a.translation.iter().zip(&b.translation);
+    rot.chain(trans)
+        .fold(0.0, |m, (a, b)| f64::max(m, (a - b).abs()))
 }
 
 /// (degrees, cm)
 fn distance(a: &RigidTransform, b: &RigidTransform) -> (f64, f64) {
-    let rel = matrix(&a.rotation) * matrix(&b.rotation).transpose();
-    let angle = ((rel.trace() - 1.0) / 2.0).clamp(-1.0, 1.0).acos();
+    let rel = Mat3(a.rotation) * Mat3(b.rotation).transpose();
+    let trace = rel.0[0][0] + rel.0[1][1] + rel.0[2][2];
+    let angle = ((trace - 1.0) / 2.0).clamp(-1.0, 1.0).acos();
     (
         angle.to_degrees(),
-        (vector(&a.translation) - vector(&b.translation)).norm(),
+        (V3(a.translation) - V3(b.translation)).norm(),
     )
 }
 
@@ -98,10 +105,10 @@ fn refine_converges_from_perturbed_init() {
     for i in 0..500 {
         let truth = random_pose(&mut rng);
         let obs = observe(&CAP, &truth);
-        let nudge = Vector3::from_fn(|_, _| rng.random_range(-0.1..0.1));
+        let nudge = V3(std::array::from_fn(|_| rng.random_range(-0.1..0.1)));
         let mut init = transform(
-            &(Rotation3::new(nudge).matrix() * matrix(&truth.rotation)),
-            &vector(&truth.translation),
+            &(Mat3::exp(nudge) * Mat3(truth.rotation)),
+            V3(truth.translation),
         );
         for v in &mut init.translation {
             *v += rng.random_range(-3.0..3.0);
@@ -186,27 +193,27 @@ fn pose_signs() {
     let neutral = [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]];
     let nose = [0.0, 0.0, 10.0];
     let crown = [0.0, 10.0, 0.0];
-    let turned = |axis: Vector3<f64>| {
-        let r = Rotation3::new(axis * 0.3).matrix() * matrix(&neutral);
-        transform(&r, &Vector3::new(0.0, 0.0, 60.0))
+    let turned = |axis: V3| {
+        let r = Mat3::exp(axis * 0.3) * Mat3(neutral);
+        transform(&r, V3::new(0.0, 0.0, 60.0))
     };
 
     // Facing the camera, the user's right is image left (camera -X).
-    let right = turned(Vector3::y());
+    let right = turned(V3::new(0.0, 1.0, 0.0));
     assert!(right.apply(nose)[0] < 0.0);
     assert!(transform_to_pose(&right).yaw() > 17.0);
 
     // Up is camera -Y.
-    let up = turned(-Vector3::x());
+    let up = turned(V3::new(-1.0, 0.0, 0.0));
     assert!(up.apply(nose)[1] < 0.0);
     assert!(transform_to_pose(&up).pitch() > 17.0);
 
-    let tilt = turned(-Vector3::z());
+    let tilt = turned(V3::new(0.0, 0.0, -1.0));
     assert!(tilt.apply(crown)[0] < 0.0);
     assert!(transform_to_pose(&tilt).roll() > 17.0);
 
     // Head moves to its right, up and towards the camera.
-    let moved = transform(&matrix(&neutral), &Vector3::new(-5.0, -3.0, 50.0));
+    let moved = transform(&Mat3(neutral), V3::new(-5.0, -3.0, 50.0));
     let pose = transform_to_pose(&moved);
     assert_eq!([pose.x(), pose.y(), pose.z()], [5.0, 3.0, -50.0]);
 }
@@ -246,4 +253,34 @@ fn degenerate_input() {
     assert!(p3p(&[[f64::NAN; 3]; 3], &same_point).is_empty());
     assert!(solve(&CLIP[..2], &same_point[..2], None).is_none());
     assert!(solve(&CLIP, &same_point[..2], None).is_none());
+}
+
+/// `cargo test -p rt-pnp --release -- --ignored --nocapture`
+#[test]
+#[ignore = "benchmark"]
+fn bench_solve() {
+    let mut rng = ChaCha8Rng::seed_from_u64(6);
+    let cases: Vec<_> = (0..1000)
+        .map(|_| {
+            let truth = random_pose(&mut rng);
+            let mut noisy = observe(&CAP, &truth);
+            for v in noisy.iter_mut().flatten() {
+                *v += rng.random_range(-0.001..0.001);
+            }
+            (truth, noisy)
+        })
+        .collect();
+    const CALLS: usize = 100_000;
+    for (name, n) in [("4 points", 4), ("3 points + prev", 3)] {
+        let start = std::time::Instant::now();
+        for (truth, obs) in cases.iter().cycle().take(CALLS) {
+            std::hint::black_box(solve(
+                std::hint::black_box(&CAP[..n]),
+                &obs[..n],
+                Some(truth),
+            ));
+        }
+        let ns = start.elapsed().as_nanos() / CALLS as u128;
+        println!("solve, {name}: {ns} ns/call");
+    }
 }
