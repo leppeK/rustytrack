@@ -1,0 +1,20 @@
+[package]
+name = "rt-ps3eye"
+description = "Userspace PS3 Eye camera driver for rustytrack (libusb)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+# Enables the camera register tables in `src/tables_gpl.rs`, which derive from
+# GPL-2.0-or-later code. A binary built with this is bound by the GPL.
+gpl-init-tables = []
+
+[dependencies]
+rt-core.workspace = true
+rusb = { version = "0.9.4", features = ["vendored"] }
+
+[lints]
+workspace = true
