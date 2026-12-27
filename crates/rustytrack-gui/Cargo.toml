@@ -23,6 +23,7 @@ rt-install = { path = "../rt-install" }
 eframe = { version = "0.32.3", default-features = false, features = ["glow", "wayland", "x11", "default_fonts"] }
 log = "0.4.35"
 env_logger = "0.11.13"
+rt-hotkeys.workspace = true
 
 [lints]
 workspace = true

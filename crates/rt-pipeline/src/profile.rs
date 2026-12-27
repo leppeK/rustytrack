@@ -8,7 +8,7 @@ use rt_filter::FilterConfig;
 use rt_mapping::MappingConfig;
 use rt_output_joystick::JoystickConfig;
 use rt_point::PointModel;
-use rt_tracker_pt::PointTrackerConfig;
+use rt_tracker_pt::{PointTrackerConfig, PreviewHandle};
 use rt_udp::{UdpInputConfig, UdpOutputConfig};
 use serde::{Deserialize, Serialize};
 
@@ -145,6 +145,11 @@ impl Profile {
     }
 
     pub fn build_input(&self) -> Result<Box<dyn PoseSource>> {
+        Ok(self.build_input_with_preview()?.0)
+    }
+
+    /// [`Profile::build_input`], plus the camera preview if the input has one.
+    pub fn build_input_with_preview(&self) -> Result<(Box<dyn PoseSource>, Option<PreviewHandle>)> {
         Ok(match &self.input {
             InputConfig::Point {
                 camera,
@@ -152,28 +157,41 @@ impl Profile {
                 model,
             } => {
                 let cam = rt_camera::Camera::open(camera)?;
-                Box::new(rt_tracker_pt::PointTracker::new(
-                    Box::new(cam),
-                    model.build(),
-                    tracker.clone(),
-                ))
+                let tracker =
+                    rt_tracker_pt::PointTracker::new(Box::new(cam), model.build(), tracker.clone());
+                let preview = tracker.preview();
+                (Box::new(tracker), Some(preview))
             }
-            InputConfig::Udp(c) => Box::new(rt_udp::UdpInput::bind(c.clone())?),
+            InputConfig::Udp(c) => (Box::new(rt_udp::UdpInput::bind(c.clone())?), None),
         })
     }
 
     /// Builds all outputs; failing outputs are logged and skipped.
     pub fn build_outputs(&self) -> Vec<Box<dyn Output>> {
-        self.outputs
+        self.build_outputs_reported().0
+    }
+
+    /// [`Profile::build_outputs`], plus one message per skipped output.
+    pub fn build_outputs_reported(&self) -> (Vec<Box<dyn Output>>, Vec<String>) {
+        let mut failures = Vec::new();
+        let outputs = self
+            .outputs
             .iter()
             .filter_map(|o| match build_output(o) {
                 Ok(out) => Some(out),
                 Err(e) => {
                     log::warn!("output {o:?} disabled: {e}");
+                    let kind = match o {
+                        OutputConfig::Shm { .. } => "shared memory",
+                        OutputConfig::Udp(_) => "UDP",
+                        OutputConfig::Joystick(_) => "joystick",
+                    };
+                    failures.push(format!("{kind} output disabled: {e}"));
                     None
                 }
             })
-            .collect()
+            .collect();
+        (outputs, failures)
     }
 }
 

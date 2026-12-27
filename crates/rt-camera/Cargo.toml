@@ -16,4 +16,5 @@ serde = { version = "1.0.230", features = ["derive"] }
 workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2.192"
 v4l = "0.14.0"

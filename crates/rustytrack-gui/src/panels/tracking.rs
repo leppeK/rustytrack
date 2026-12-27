@@ -12,6 +12,7 @@ pub enum Action {
 
 pub fn show(ui: &mut egui::Ui, backend: &dyn Backend) -> Option<Action> {
     let running = backend.is_running();
+    let starting = backend.is_starting();
     let st = backend.status();
     let mut action = None;
     ui.horizontal_wrapped(|ui| {
@@ -20,7 +21,10 @@ pub fn show(ui: &mut egui::Ui, backend: &dyn Backend) -> Option<Action> {
         } else {
             ("▶ Start", Action::Start)
         };
-        if ui.button(label).clicked() {
+        if starting {
+            ui.spinner();
+            ui.label("Starting…");
+        } else if ui.button(label).clicked() {
             action = Some(a);
         }
         ui.add_enabled_ui(running, |ui| {
@@ -42,7 +46,6 @@ pub fn show(ui: &mut egui::Ui, backend: &dyn Backend) -> Option<Action> {
     axes(ui, &st);
     ui.separator();
     head(ui, &st.output);
-    ui.weak("Camera preview is not available yet.");
     action
 }
 

@@ -18,6 +18,7 @@ rt-ipc = { path = "../rt-ipc" }
 rt-pipeline.workspace = true
 rt-platform.workspace = true
 rt-shm.workspace = true
+rt-tracker-pt.workspace = true
 rt-udp.workspace = true
 rt-output-joystick.workspace = true
 

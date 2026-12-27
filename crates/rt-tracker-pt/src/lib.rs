@@ -1,13 +1,17 @@
 //! IR point tracker: a [`FrameSource`] feeding blob detection, point
 //! ordering and P3P into raw head poses ([`PoseSource`]).
 
-use std::time::Duration;
+mod preview;
+
+use std::time::{Duration, Instant};
 
 use rt_core::{
-    CameraIntrinsics, Error, FrameSource, PoseSource, Result, RigidTransform, TimedPose,
+    CameraIntrinsics, Error, FrameSource, Point2, PoseSource, Result, RigidTransform, TimedPose,
 };
 use rt_point::{BlobConfig, BlobDetector, PointModel, order_points};
 use serde::{Deserialize, Serialize};
+
+pub use preview::{PreviewFrame, PreviewHandle};
 
 /// Camera field of view and blob settings for the point tracker.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -49,6 +53,10 @@ pub struct PointTracker {
     prev: Option<RigidTransform>,
     lost_frames: u32,
     stats: Stats,
+    /// Detections of the latest frame, kept for the preview.
+    blobs: Vec<Point2>,
+    ordered: Option<[Point2; 3]>,
+    preview: preview::Publisher,
 }
 
 impl PointTracker {
@@ -66,11 +74,19 @@ impl PointTracker {
             prev: None,
             lost_frames: 0,
             stats: Stats::default(),
+            blobs: Vec::new(),
+            ordered: None,
+            preview: preview::Publisher::default(),
         }
     }
 
     pub fn stats(&self) -> Stats {
         self.stats
+    }
+
+    /// Camera preview; costs nothing until the handle is read.
+    pub fn preview(&self) -> PreviewHandle {
+        self.preview.handle.clone()
     }
 
     pub fn set_model(&mut self, model: PointModel) {
@@ -80,6 +96,8 @@ impl PointTracker {
 
     fn track(&mut self, frame: &rt_core::Frame) -> Option<RigidTransform> {
         let (w, h) = (frame.width, frame.height);
+        self.blobs.clear();
+        self.ordered = None;
         if self
             .intrinsics
             .is_none_or(|i| i.width != w || i.height != h)
@@ -91,15 +109,32 @@ impl PointTracker {
         let intr = self.intrinsics?;
         let pts = self.detector.as_mut()?.detect(frame);
         self.stats.points_seen = pts.len();
+        self.blobs.extend_from_slice(pts);
         if pts.len() < 3 {
             return None;
         }
         let ordered = order_points(&self.model, pts)?;
+        self.ordered = Some(ordered);
         let bearings = ordered.map(|p| intr.normalize(p));
         let model = &self.model.points[..3];
         let t = rt_pnp::solve(model, &bearings, self.prev.as_ref())?;
         self.stats.rms_px = rt_pnp::reprojection_rms(model, &bearings, &t) * intr.fx;
         Some(t)
+    }
+
+    fn publish_preview(&mut self, frame: &rt_core::Frame) {
+        let labels = match self.model.kind {
+            rt_point::ModelKind::Clip => ["ref", "top", "bottom"],
+            rt_point::ModelKind::Cap => ["apex", "left", "right"],
+        };
+        self.preview.publish(
+            frame,
+            &self.blobs,
+            self.ordered,
+            labels,
+            self.stats,
+            Instant::now(),
+        );
     }
 
     /// Move the transform's origin from the model reference point to the head pivot.
@@ -132,7 +167,10 @@ impl PoseSource for PointTracker {
             Ok(frame) => {
                 self.stats.frames += 1;
                 let ts = frame.timestamp;
-                Ok(self.track(&frame).map(|t| (t, ts)))
+                let found = self.track(&frame);
+                self.stats.tracking = found.is_some();
+                self.publish_preview(&frame);
+                Ok(found.map(|t| (t, ts)))
             }
             Err(e) => Err(e),
         };

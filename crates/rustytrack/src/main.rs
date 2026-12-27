@@ -301,6 +301,8 @@ fn track(profile: &Profile, print: bool) -> Result<()> {
     eprintln!("tracking — c = centre, t = toggle, f = freeze, q = quit");
 
     let mut stdout = std::io::stdout();
+    let preview = handle.preview();
+    let mut frame = rt_tracker_pt::PreviewFrame::default();
     while !quit.load(Ordering::SeqCst) && handle.is_running() {
         while let Ok(line) = rx.try_recv() {
             match line.trim() {
@@ -314,13 +316,23 @@ fn track(profile: &Profile, print: bool) -> Result<()> {
         }
         if print {
             let s = handle.status();
+            let cam = match &preview {
+                Some(p) if p.copy_into(&mut frame) => format!(
+                    "  pts {}  peak {:3}  rms {:4.1}px",
+                    frame.stats.points_seen,
+                    frame.gray.iter().copied().max().unwrap_or(0),
+                    frame.stats.rms_px
+                ),
+                _ => String::new(),
+            };
             let _ = write!(
                 stdout,
-                "\r{} {}  {:5.0} Hz  {:4.1} ms {}{}  ",
+                "\r{} {}  {:5.0} Hz  {:4.1} ms{} {}{}  ",
                 if s.tracking { "●" } else { "○" },
                 fmt_pose(&s.output),
                 s.rate_hz,
                 s.latency.as_secs_f64() * 1e3,
+                cam,
                 if s.enabled { "" } else { "[off]" },
                 if s.frozen { "[frozen]" } else { "" },
             );

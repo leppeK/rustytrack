@@ -13,6 +13,29 @@ use rt_core::{Filter, Output, Pose, PoseSource, Result};
 use rt_mapping::{Mapper, MappingConfig};
 
 pub use profile::Profile;
+pub use rt_tracker_pt::{PreviewFrame, PreviewHandle};
+
+/// Problems that do not stop the pipeline.
+#[derive(Default)]
+struct Diagnostics {
+    /// Outputs that could not be opened.
+    startup: Vec<String>,
+    /// The current pose source error; cleared when the source recovers.
+    source: Option<String>,
+    /// Outputs whose last write failed, by output index.
+    write: Vec<Option<String>>,
+}
+
+impl Diagnostics {
+    fn messages(&self) -> Vec<String> {
+        self.startup
+            .iter()
+            .chain(&self.source)
+            .chain(self.write.iter().flatten())
+            .cloned()
+            .collect()
+    }
+}
 
 /// Writes the final pose into the shared pose file ([`rt_shm`]).
 pub struct ShmOutput(rt_shm::Writer);
@@ -66,6 +89,8 @@ pub struct Pipeline {
     filter: Box<dyn Filter>,
     mapper: Mapper,
     outputs: Vec<Box<dyn Output>>,
+    preview: Option<PreviewHandle>,
+    diagnostics: Diagnostics,
 }
 
 impl Pipeline {
@@ -80,38 +105,60 @@ impl Pipeline {
             filter,
             mapper: Mapper::new(mapping),
             outputs,
+            preview: None,
+            diagnostics: Diagnostics::default(),
         }
     }
 
     pub fn from_profile(profile: &Profile) -> Result<Self> {
-        Ok(Self::new(
-            profile.build_input()?,
+        let (source, preview) = profile.build_input_with_preview()?;
+        let (outputs, failures) = profile.build_outputs_reported();
+        let mut pipeline = Self::new(
+            source,
             rt_filter::build(&profile.filter),
             profile.mapping.clone(),
-            profile.build_outputs(),
-        ))
+            outputs,
+        );
+        pipeline.preview = preview;
+        pipeline.diagnostics.startup = failures;
+        Ok(pipeline)
     }
 
     /// Start the pipeline thread.
-    pub fn spawn(self) -> Result<PipelineHandle> {
+    pub fn spawn(mut self) -> Result<PipelineHandle> {
         let (tx, rx) = mpsc::channel();
         let status = Arc::new(Mutex::new(Status {
             enabled: true,
             ..Default::default()
         }));
         let st = status.clone();
+        let preview = self.preview.take();
+        let mut diag = std::mem::take(&mut self.diagnostics);
+        diag.write = vec![None; self.outputs.len()];
+        let diagnostics = Arc::new(Mutex::new(diag));
+        let shared = diagnostics.clone();
         let thread = std::thread::Builder::new()
             .name("rustytrack-pipeline".into())
-            .spawn(move || self.run(rx, st))?;
+            .spawn(move || self.run(rx, st, shared))?;
         Ok(PipelineHandle {
             tx,
             status,
+            diagnostics,
+            preview,
             thread: Some(thread),
         })
     }
 
-    fn run(mut self, rx: Receiver<Command>, status: Arc<Mutex<Status>>) -> Result<()> {
+    fn run(
+        mut self,
+        rx: Receiver<Command>,
+        status: Arc<Mutex<Status>>,
+        diagnostics: Arc<Mutex<Diagnostics>>,
+    ) -> Result<()> {
         self.source.start()?;
+        // Local flags so the lock is only taken when something changes.
+        let mut source_failed = false;
+        let mut write_failed = vec![false; self.outputs.len()];
         let mut st = Status {
             enabled: true,
             ..Default::default()
@@ -133,10 +180,22 @@ impl Pipeline {
             }
 
             let sample = match self.source.poll(Duration::from_millis(50)) {
-                Ok(s) => s,
+                Ok(s) => {
+                    if source_failed {
+                        source_failed = false;
+                        if let Ok(mut d) = diagnostics.lock() {
+                            d.source = None;
+                        }
+                    }
+                    s
+                }
                 Err(rt_core::Error::Timeout) => None,
                 Err(e) => {
                     log::error!("pose source: {e}");
+                    source_failed = true;
+                    if let Ok(mut d) = diagnostics.lock() {
+                        d.source = Some(format!("input: {e}"));
+                    }
                     std::thread::sleep(Duration::from_millis(250));
                     None
                 }
@@ -164,9 +223,21 @@ impl Pipeline {
 
             // Keep writing while lost so outputs hold the last pose.
             let out = if st.enabled { last_out } else { Pose::ZERO };
-            for o in &mut self.outputs {
-                if let Err(e) = o.write(&out) {
-                    log::debug!("output {}: {e}", o.name());
+            for (i, (o, failed)) in self.outputs.iter_mut().zip(&mut write_failed).enumerate() {
+                let message = match o.write(&out) {
+                    Ok(()) if *failed => None,
+                    Ok(()) => continue,
+                    Err(e) => {
+                        log::debug!("output {}: {e}", o.name());
+                        if *failed {
+                            continue;
+                        }
+                        Some(format!("output {}: {e}", o.name()))
+                    }
+                };
+                *failed = message.is_some();
+                if let Ok(mut d) = diagnostics.lock() {
+                    d.write[i] = message;
                 }
             }
             st.output = out;
@@ -196,6 +267,8 @@ impl Pipeline {
 pub struct PipelineHandle {
     tx: Sender<Command>,
     status: Arc<Mutex<Status>>,
+    diagnostics: Arc<Mutex<Diagnostics>>,
+    preview: Option<PreviewHandle>,
     thread: Option<JoinHandle<Result<()>>>,
 }
 
@@ -246,6 +319,19 @@ impl PipelineHandle {
 
     pub fn status(&self) -> Status {
         self.status.lock().map(|s| *s).unwrap_or_default()
+    }
+
+    /// Current non-fatal problems: skipped outputs, input and output errors.
+    pub fn diagnostics(&self) -> Vec<String> {
+        self.diagnostics
+            .lock()
+            .map(|d| d.messages())
+            .unwrap_or_default()
+    }
+
+    /// The camera preview, if the input has one.
+    pub fn preview(&self) -> Option<PreviewHandle> {
+        self.preview.clone()
     }
 
     pub fn is_running(&self) -> bool {
@@ -323,6 +409,71 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(2), "timed out");
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    struct Flaky(Arc<Mutex<bool>>);
+    impl PoseSource for Flaky {
+        fn name(&self) -> &str {
+            "flaky"
+        }
+        fn start(&mut self) -> Result<()> {
+            Ok(())
+        }
+        fn stop(&mut self) -> Result<()> {
+            Ok(())
+        }
+        fn poll(&mut self, _: Duration) -> Result<Option<TimedPose>> {
+            std::thread::sleep(Duration::from_millis(2));
+            if *self.0.lock().unwrap() {
+                Err(rt_core::Error::Device("unplugged".into()))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+
+    struct Broken;
+    impl Output for Broken {
+        fn name(&self) -> &str {
+            "broken"
+        }
+        fn write(&mut self, _: &Pose) -> Result<()> {
+            Err(rt_core::Error::Other("nope".into()))
+        }
+    }
+
+    #[test]
+    fn diagnostics_report_source_and_output_errors() {
+        let failing = Arc::new(Mutex::new(true));
+        let h = Pipeline::new(
+            Box::new(Flaky(failing.clone())),
+            Box::new(Identity),
+            MappingConfig::default(),
+            vec![Box::new(Broken)],
+        )
+        .spawn()
+        .unwrap();
+        wait_for(|| h.diagnostics().len() == 2);
+        assert!(h.diagnostics()[0].contains("unplugged"));
+        assert!(h.diagnostics()[1].contains("broken"));
+        *failing.lock().unwrap() = false;
+        wait_for(|| h.diagnostics().len() == 1);
+    }
+
+    #[test]
+    fn diagnostics_report_unbuildable_outputs() {
+        let profile = Profile {
+            input: profile::InputConfig::Udp(rt_udp::UdpInputConfig {
+                bind: "127.0.0.1:0".into(),
+            }),
+            outputs: vec![profile::OutputConfig::Udp(rt_udp::UdpOutputConfig {
+                address: "not an address".into(),
+            })],
+            ..Default::default()
+        };
+        let h = Pipeline::from_profile(&profile).unwrap().spawn().unwrap();
+        assert!(h.preview().is_none());
+        assert!(h.diagnostics()[0].starts_with("UDP output disabled"));
     }
 
     #[test]

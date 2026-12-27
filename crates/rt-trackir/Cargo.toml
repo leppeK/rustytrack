@@ -1,0 +1,21 @@
+[package]
+name = "rt-trackir"
+description = "Userspace TrackIR 4/5 driver for rustytrack (libusb)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+flate2 = "1.1.11"
+md-5 = "0.11.0"
+rt-core.workspace = true
+rt-platform.workspace = true
+rt-pnp.workspace = true
+rt-point.workspace = true
+rusb = { version = "0.9.4", features = ["vendored"] }
+sha1 = "0.11.0"
+
+[lints]
+workspace = true

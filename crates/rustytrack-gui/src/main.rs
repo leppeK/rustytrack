@@ -3,6 +3,7 @@ mod artifacts;
 mod backend;
 mod curve_edit;
 mod document;
+mod hotkeys;
 mod panels;
 mod projection;
 

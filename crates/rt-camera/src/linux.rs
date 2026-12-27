@@ -125,6 +125,10 @@ pub struct Camera {
     format: PixelFormat,
     running: bool,
     sequence: u64,
+    /// Copy of the last complete frame (preallocated, reused).
+    frame: Vec<u8>,
+    /// Buffers are queued and STREAMON was issued (first `next()` done).
+    streaming: bool,
 }
 
 impl Camera {
@@ -225,6 +229,8 @@ impl Camera {
             format,
             running: false,
             sequence: 0,
+            frame: Vec::with_capacity((stride * fmt.height) as usize),
+            streaming: false,
         };
         let auto = if config.auto_exposure {
             EXPOSURE_AUTO
@@ -299,6 +305,27 @@ impl Camera {
             .collect()
     }
 
+    /// `poll()` the device for a filled buffer. `Ok(false)` on timeout.
+    fn wait_readable(&self, timeout: Duration) -> Result<bool> {
+        let mut pfd = libc::pollfd {
+            fd: self.dev.handle().fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ms = timeout.as_millis().min(i32::MAX as u128) as i32;
+        loop {
+            // SAFETY: `pfd` is a valid pollfd for the duration of the call.
+            let n = unsafe { libc::poll(&mut pfd, 1, ms) };
+            if n >= 0 {
+                return Ok(n > 0);
+            }
+            let e = io::Error::last_os_error();
+            if e.kind() != io::ErrorKind::Interrupted {
+                return Err(Error::Io(e));
+            }
+        }
+    }
+
     fn set_control(&self, id: u32, value: i64) -> Result<()> {
         self.dev
             .set_control(Control {
@@ -347,6 +374,7 @@ impl FrameSource for Camera {
             return Ok(());
         }
         self.running = false;
+        self.streaming = false;
         self.stream.stop().map_err(io_err)
     }
 
@@ -354,13 +382,44 @@ impl FrameSource for Camera {
         if !self.running {
             self.start()?;
         }
-        let ms = timeout.as_millis().min(i32::MAX as u128) as u64;
-        self.stream.set_timeout(Duration::from_millis(ms));
-        let (buf, meta) = self.stream.next().map_err(map_stream_err)?;
-        let used = match meta.bytesused as usize {
-            0 => buf.len(),
-            n => n.min(buf.len()),
-        };
+        let deadline = Instant::now() + timeout;
+        let expected = self.stride as usize * self.height as usize;
+        // v4l's own timeout is unusable: on timeout `next()` has already
+        // requeued the previous buffer and the following call requeues it
+        // again (EINVAL). Wait for readiness ourselves and let `next()` block.
+        self.stream.clear_timeout();
+        loop {
+            if self.streaming {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if !self.wait_readable(left)? {
+                    return Err(Error::Timeout);
+                }
+            }
+            self.streaming = true;
+            let (buf, meta) = self.stream.next().map_err(map_stream_err)?;
+            let used = match meta.bytesused as usize {
+                0 => buf.len(),
+                n => n.min(buf.len()),
+            };
+            // UVC drivers hand back short/corrupt frames (e.g. the first
+            // frames after STREAMON); never pass those on.
+            if used < expected {
+                log::debug!(
+                    "{}: dropping short frame ({used} < {expected} bytes)",
+                    self.name
+                );
+                if Instant::now() >= deadline {
+                    return Err(Error::Timeout);
+                }
+                continue;
+            }
+            // Copy out so the mmap buffer is requeued immediately; this also
+            // sidesteps returning a borrow from inside the retry loop.
+            self.frame.clear();
+            self.frame.extend_from_slice(&buf[..expected]);
+            break;
+        }
+        let buf = &self.frame;
         let sequence = self.sequence;
         self.sequence += 1;
         Ok(Frame {
@@ -368,7 +427,7 @@ impl FrameSource for Camera {
             height: self.height,
             stride: self.stride,
             format: self.format,
-            data: &buf[..used],
+            data: &buf[..expected],
             timestamp: Instant::now(),
             sequence,
         })

@@ -5,9 +5,12 @@ use eframe::egui;
 use rt_mapping::MappingConfig;
 use rt_pipeline::{Command, Profile};
 
-use crate::backend::{Backend, LocalBackend};
+use crate::backend::{Backend, Event, LocalBackend};
 use crate::document::{self, Document};
-use crate::panels::{self, games::GamesState, input::InputState, mapping::MappingState};
+use crate::panels::{
+    self, games::GamesState, hotkeys::HotkeysState, input::InputState, mapping::MappingState,
+    preview::PreviewView,
+};
 
 const FRAME: Duration = Duration::from_millis(33);
 
@@ -18,15 +21,17 @@ enum Tab {
     Filter,
     Mapping,
     Outputs,
+    Hotkeys,
     Games,
 }
 
-const TABS: [(Tab, &str); 6] = [
+const TABS: [(Tab, &str); 7] = [
     (Tab::Tracking, "Tracking"),
     (Tab::Input, "Input"),
     (Tab::Filter, "Filter"),
     (Tab::Mapping, "Mapping"),
     (Tab::Outputs, "Outputs"),
+    (Tab::Hotkeys, "Hotkeys"),
     (Tab::Games, "Games"),
 ];
 
@@ -44,6 +49,7 @@ pub struct App {
     doc: Document,
     /// The profile the running pipeline was started or last updated with.
     applied: Option<Profile>,
+    bound_hotkeys: Vec<rt_hotkeys::Binding>,
     tab: Tab,
     error: Option<String>,
     profiles_dir: Option<PathBuf>,
@@ -54,6 +60,8 @@ pub struct App {
     input: InputState,
     mapping: MappingState,
     games: GamesState,
+    hotkeys: HotkeysState,
+    preview: PreviewView,
 }
 
 impl App {
@@ -72,6 +80,9 @@ impl App {
             input: InputState::default(),
             mapping: MappingState::default(),
             games: GamesState::default(),
+            hotkeys: HotkeysState::default(),
+            preview: PreviewView::default(),
+            bound_hotkeys: Vec::new(),
         };
         match rt_platform::profiles_dir() {
             Ok(dir) => {
@@ -91,9 +102,29 @@ impl App {
     fn start(&mut self) {
         self.error = None;
         self.applied = None;
-        match self.backend.start(&self.doc.profile) {
-            Ok(()) => self.applied = Some(self.doc.profile.clone()),
-            Err(e) => self.error = Some(format!("Cannot start tracking: {e}")),
+        self.preview.clear();
+        if let Err(e) = self.backend.start(&self.doc.profile) {
+            self.error = Some(format!("Cannot start tracking: {e}"));
+        }
+    }
+
+    fn handle_backend_events(&mut self) {
+        match self.backend.poll_event() {
+            Some(Event::Started(profile)) => {
+                self.bound_hotkeys = profile.hotkeys.clone();
+                self.applied = Some(*profile);
+            }
+            Some(Event::StartFailed(e)) => {
+                self.error = Some(format!("Cannot start tracking: {e}"));
+            }
+            Some(Event::Exited(result)) => {
+                self.applied = None;
+                self.error = Some(match result {
+                    Ok(()) => "Tracking stopped unexpectedly".into(),
+                    Err(e) => format!("Tracking failed: {e}"),
+                });
+            }
+            None => {}
         }
     }
 
@@ -115,8 +146,19 @@ impl App {
             self.backend
                 .send(Command::SetFilter(rt_filter::build(&current.filter)));
         }
-        // The pipeline re-centres when the mapping changes, so wait until a
-        // drag has finished instead of sending every frame.
+        // Unbound while capturing, so pressing a bound input does not fire it.
+        let hotkeys: &[_] = if self.hotkeys.capturing() {
+            &[]
+        } else {
+            &current.hotkeys
+        };
+        if self.bound_hotkeys != hotkeys {
+            self.bound_hotkeys = hotkeys.to_vec();
+            if let Err(e) = self.backend.bind_hotkeys(hotkeys) {
+                self.error = Some(format!("Cannot bind hotkeys: {e}"));
+            }
+        }
+        // Wait until a drag has finished instead of sending every frame.
         if applied.mapping != current.mapping && !ctx.input(|i| i.pointer.any_down()) {
             applied.mapping = current.mapping.clone();
             self.backend
@@ -256,13 +298,7 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        if let Some(result) = self.backend.poll_exit() {
-            self.applied = None;
-            self.error = Some(match result {
-                Ok(()) => "Tracking stopped unexpectedly".into(),
-                Err(e) => format!("Tracking failed: {e}"),
-            });
-        }
+        self.handle_backend_events();
         if ctx.input(|i| i.viewport().close_requested()) && self.doc.dirty() && !self.quitting {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.pending = Some(Pending::Quit);
@@ -281,7 +317,8 @@ impl eframe::App for App {
             .applied
             .as_ref()
             .is_some_and(|a| document::needs_restart(a, &self.doc.profile));
-        if restart || self.error.is_some() {
+        let diagnostics = self.backend.diagnostics();
+        if restart || self.error.is_some() || !diagnostics.is_empty() {
             egui::TopBottomPanel::bottom("messages").show(ctx, |ui| {
                 if restart {
                     ui.horizontal(|ui| {
@@ -293,6 +330,9 @@ impl eframe::App for App {
                             self.start();
                         }
                     });
+                }
+                for d in &diagnostics {
+                    ui.colored_label(ui.visuals().warn_fg_color, d);
                 }
                 if let Some(e) = self.error.clone() {
                     ui.horizontal_wrapped(|ui| {
@@ -309,12 +349,21 @@ impl eframe::App for App {
             egui::ScrollArea::vertical()
                 .auto_shrink(false)
                 .show(ui, |ui| match self.tab {
-                    Tab::Tracking => match panels::tracking::show(ui, self.backend.as_ref()) {
-                        Some(panels::tracking::Action::Start) => self.start(),
-                        Some(panels::tracking::Action::Stop) => self.stop(),
-                        None => {}
-                    },
-                    Tab::Input => self.input.show(ui, &mut self.doc.profile.input),
+                    Tab::Tracking => {
+                        match panels::tracking::show(ui, self.backend.as_ref()) {
+                            Some(panels::tracking::Action::Start) => self.start(),
+                            Some(panels::tracking::Action::Stop) => self.stop(),
+                            None => {}
+                        }
+                        self.preview
+                            .show(ui, self.backend.as_ref(), &self.doc.profile.input);
+                    }
+                    Tab::Input => {
+                        self.preview
+                            .show(ui, self.backend.as_ref(), &self.doc.profile.input);
+                        self.input.show(ui, &mut self.doc.profile.input);
+                    }
+                    Tab::Hotkeys => self.hotkeys.show(ui, &mut self.doc.profile.hotkeys),
                     Tab::Filter => panels::filter::show(ui, &mut self.doc.profile.filter),
                     Tab::Mapping => self.mapping.show(ui, &mut self.doc.profile.mapping),
                     Tab::Outputs => panels::outputs::show(ui, &mut self.doc.profile.outputs),
@@ -322,8 +371,14 @@ impl eframe::App for App {
                 });
         });
 
+        // Finish a capture even while another tab is open.
+        self.hotkeys.poll(&mut self.doc.profile.hotkeys);
         self.apply_live(ctx);
-        if self.backend.is_running() || ctx.input(|i| i.focused) {
+        if self.backend.is_running()
+            || self.backend.is_starting()
+            || self.hotkeys.capturing()
+            || ctx.input(|i| i.focused)
+        {
             ctx.request_repaint_after(FRAME);
         }
     }
