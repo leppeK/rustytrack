@@ -6,7 +6,7 @@
 //!   and [`order_points`] to assign detected blobs to model points.
 //!
 //! Pixel coordinates: integer `(x, y)` is the pixel centre, origin top-left,
-//! +y down. Model coordinates: cm, X right, Y up, Z toward the camera
+//! +y down. Model coordinates: cm, X image-right, Y up, Z out of the face
 //! (see [`model`] for the exact frame).
 
 pub mod blob;

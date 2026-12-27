@@ -12,6 +12,17 @@ rust-version = "1.85"
 [workspace.dependencies]
 rt-core = { path = "crates/rt-core" }
 rt-platform = { path = "crates/rt-platform" }
+rt-camera = { path = "crates/rt-camera" }
+rt-filter = { path = "crates/rt-filter" }
+rt-mapping = { path = "crates/rt-mapping" }
+rt-output-joystick = { path = "crates/rt-output-joystick" }
+rt-pnp = { path = "crates/rt-pnp" }
+rt-point = { path = "crates/rt-point" }
+rt-ps3eye = { path = "crates/rt-ps3eye" }
+rt-shm = { path = "crates/rt-shm" }
+rt-tracker-pt = { path = "crates/rt-tracker-pt" }
+rt-udp = { path = "crates/rt-udp" }
+rt-pipeline = { path = "crates/rt-pipeline" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
