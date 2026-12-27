@@ -1,0 +1,18 @@
+# systemd user unit: install to ~/.config/systemd/user/rustytrack.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now rustytrack
+#
+# ExecStart points at the cargo install location. If you installed a package
+# (e.g. to /usr/bin), change the path. The daemon uses the default profile
+# unless you add `--profile NAME` here.
+[Unit]
+Description=rustytrack head tracking daemon
+Documentation=https://github.com/leppek/rustytrack
+
+[Service]
+ExecStart=%h/.cargo/bin/rustytrack daemon
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

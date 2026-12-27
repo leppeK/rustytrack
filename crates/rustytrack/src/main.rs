@@ -6,8 +6,11 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use rt_core::{Error, Pose, Result};
+use rt_ipc::{Client, Request, Response, StatusInfo};
 use rt_pipeline::profile::{InputConfig, OutputConfig};
 use rt_pipeline::{Command, Pipeline, Profile};
+
+mod daemon;
 
 #[derive(Parser)]
 #[command(name = "rustytrack", version, about)]
@@ -50,6 +53,31 @@ enum Cmd {
     },
     /// Show what games see in the shared pose file.
     Watch,
+    /// Run headless with an IPC server for the client commands below.
+    Daemon {
+        /// Profile name (in the profiles dir) or path to a .toml file.
+        #[arg(short, long)]
+        profile: Option<String>,
+    },
+    /// Re-centre the head on the next valid pose (daemon).
+    Center,
+    /// Toggle output on/off (daemon).
+    Toggle,
+    /// Freeze or unfreeze the output pose (daemon).
+    Freeze,
+    /// Print the daemon's pose and rate (daemon).
+    Status {
+        /// Keep printing until interrupted.
+        #[arg(short, long)]
+        follow: bool,
+    },
+    /// Switch the daemon to another profile (daemon).
+    Load {
+        /// Profile name or path to a .toml file.
+        profile: String,
+    },
+    /// Stop the daemon.
+    Stop,
 }
 
 #[derive(Subcommand)]
@@ -106,7 +134,59 @@ fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Profile { cmd } => profile_cmd(cmd),
         Cmd::Watch => watch(),
+        Cmd::Daemon { profile } => daemon::run(profile.as_deref()),
+        Cmd::Center => send(Request::Center),
+        Cmd::Toggle => send(Request::ToggleEnabled),
+        Cmd::Freeze => send(Request::ToggleFrozen),
+        Cmd::Status { follow } => status(follow),
+        Cmd::Load { profile } => send(Request::LoadProfile {
+            name_or_path: profile,
+        }),
+        Cmd::Stop => send(Request::Stop),
     }
+}
+
+fn request(req: &Request) -> Result<Response> {
+    let client = Client::connect().map_err(|e| {
+        Error::Other(format!(
+            "no daemon at {} ({e}); start one with `rustytrack daemon`",
+            rt_ipc::default_endpoint()
+        ))
+    })?;
+    match client.request(req)? {
+        Response::Error(msg) => Err(Error::Other(msg)),
+        r => Ok(r),
+    }
+}
+
+fn send(req: Request) -> Result<()> {
+    request(&req).map(|_| ())
+}
+
+fn status(follow: bool) -> Result<()> {
+    loop {
+        match request(&Request::Status)? {
+            Response::Status(s) => println!("{}", fmt_status(&s)),
+            other => return Err(Error::Other(format!("unexpected response: {other:?}"))),
+        }
+        if !follow {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+fn fmt_status(s: &StatusInfo) -> String {
+    format!(
+        "{} {}  {:5.0} Hz  {:4.1} ms {}{}  profile {}",
+        if s.tracking { "●" } else { "○" },
+        fmt_pose(&Pose(s.output)),
+        s.rate_hz,
+        s.latency_ms,
+        if s.enabled { "" } else { "[off]" },
+        if s.frozen { "[frozen]" } else { "" },
+        s.profile.as_deref().unwrap_or("-"),
+    )
 }
 
 fn cams() -> Result<()> {
