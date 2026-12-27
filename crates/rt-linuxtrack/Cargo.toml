@@ -1,0 +1,23 @@
+[package]
+name = "rt-linuxtrack"
+description = "Drop-in liblinuxtrack replacement that feeds games from rustytrack's shared pose file"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "linuxtrack"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rt-core.workspace = true
+rt-shm = { version = "0.1.0", path = "../rt-shm" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+libloading = "0.8.9"
+tempfile = "3.27.0"
