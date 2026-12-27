@@ -21,6 +21,8 @@ pub struct Profile {
     pub filter: FilterConfig,
     pub mapping: MappingConfig,
     pub outputs: Vec<OutputConfig>,
+    /// Global key / joystick-button bindings.
+    pub hotkeys: Vec<rt_hotkeys::Binding>,
 }
 
 impl Default for Profile {
@@ -30,6 +32,7 @@ impl Default for Profile {
             filter: FilterConfig::Accela(Default::default()),
             mapping: MappingConfig::default(),
             outputs: vec![OutputConfig::Shm { path: None }],
+            hotkeys: Vec::new(),
         }
     }
 }
@@ -217,10 +220,19 @@ mod tests {
 
             [[outputs]]
             type = "shm"
+
+            [[hotkeys]]
+            action = "center"
+            trigger = { type = "key", key = "ctrl+KEY_HOME" }
+
+            [[hotkeys]]
+            action = "zero_hold"
+            trigger = { type = "joy_button", device = "Throttle", button = "BTN_TRIGGER_HAPPY5" }
             "#,
         )
         .unwrap();
         assert_eq!(p.outputs.len(), 2);
+        assert_eq!(p.hotkeys.len(), 2);
         let InputConfig::Point { camera, model, .. } = &p.input else {
             panic!()
         };

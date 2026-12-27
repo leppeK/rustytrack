@@ -23,6 +23,8 @@ rt-shm = { path = "crates/rt-shm" }
 rt-tracker-pt = { path = "crates/rt-tracker-pt" }
 rt-udp = { path = "crates/rt-udp" }
 rt-pipeline = { path = "crates/rt-pipeline" }
+rt-hotkeys = { path = "crates/rt-hotkeys" }
+rt-ipc = { path = "crates/rt-ipc" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

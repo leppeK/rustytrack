@@ -12,6 +12,7 @@ log = "0.4.35"
 rt-camera.workspace = true
 rt-core.workspace = true
 rt-filter.workspace = true
+rt-hotkeys.workspace = true
 rt-mapping.workspace = true
 rt-output-joystick.workspace = true
 rt-point.workspace = true

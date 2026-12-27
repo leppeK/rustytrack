@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use rt_core::{Error, Result};
 use rt_ipc::{Client, Request, Response, Server, StatusInfo};
-use rt_pipeline::{Command, Pipeline, PipelineHandle, Profile, Status};
+use rt_pipeline::{Command, HotkeyBinding, Pipeline, PipelineHandle, Profile, Status};
 
 use crate::{load_profile, profile_path};
 
@@ -15,6 +15,7 @@ struct Active {
     name: String,
     profile: Profile,
     handle: PipelineHandle,
+    _hotkeys: Option<HotkeyBinding>,
 }
 
 struct State {
@@ -32,14 +33,10 @@ pub fn run(profile: Option<&str>) -> Result<()> {
 
     let name = profile.unwrap_or("default").to_string();
     let profile = load_profile(profile)?;
-    let handle = start(&profile)?;
+    let active = activate(name, profile)?;
     let (stop_tx, stop_rx) = mpsc::channel();
     let state = Arc::new(Mutex::new(State {
-        active: Some(Active {
-            name,
-            profile,
-            handle,
-        }),
+        active: Some(active),
         stop: stop_tx.clone(),
     }));
 
@@ -69,8 +66,18 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
     state.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-fn start(profile: &Profile) -> Result<PipelineHandle> {
-    Pipeline::from_profile(profile)?.spawn()
+fn activate(name: String, profile: Profile) -> Result<Active> {
+    let handle = Pipeline::from_profile(&profile)?.spawn()?;
+    let hotkeys = handle.bind_hotkeys(&profile.hotkeys).unwrap_or_else(|e| {
+        log::warn!("hotkeys disabled: {e}");
+        None
+    });
+    Ok(Active {
+        name,
+        profile,
+        handle,
+        _hotkeys: hotkeys,
+    })
 }
 
 fn read_profile(name_or_path: &str) -> Result<Profile> {
@@ -96,25 +103,15 @@ fn switch(state: &mut State, name: String, profile: Profile) -> Result<()> {
         }
         old
     });
-    match start(&profile) {
-        Ok(handle) => {
-            state.active = Some(Active {
-                name,
-                profile,
-                handle,
-            });
+    match activate(name.clone(), profile) {
+        Ok(active) => {
+            state.active = Some(active);
             Ok(())
         }
         Err(e) => {
             log::error!("profile {name}: {e}");
             if let Some((old_name, old_profile)) = previous {
-                if let Ok(handle) = start(&old_profile) {
-                    state.active = Some(Active {
-                        name: old_name,
-                        profile: old_profile,
-                        handle,
-                    });
-                }
+                state.active = activate(old_name, old_profile).ok();
             }
             Err(e)
         }

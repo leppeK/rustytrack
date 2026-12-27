@@ -68,6 +68,12 @@ impl Mapper {
         }
     }
 
+    /// Replace curves/limits while keeping the current centre.
+    pub fn set_config(&mut self, config: MappingConfig) {
+        self.axes = Axis::ALL.map(|a| CompiledAxis::new(config.axis(a)));
+        self.config = config;
+    }
+
     pub fn config(&self) -> &MappingConfig {
         &self.config
     }

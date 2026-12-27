@@ -2536,6 +2536,7 @@ dependencies = [
  "rt-camera",
  "rt-core",
  "rt-filter",
+ "rt-hotkeys",
  "rt-mapping",
  "rt-output-joystick",
  "rt-point",

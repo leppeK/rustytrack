@@ -1,0 +1,28 @@
+[package]
+name = "rustytrack-gui"
+description = "rustytrack desktop GUI (egui)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rt-core.workspace = true
+rt-camera.workspace = true
+rt-filter.workspace = true
+rt-mapping.workspace = true
+rt-output-joystick.workspace = true
+rt-pipeline.workspace = true
+rt-platform.workspace = true
+rt-point.workspace = true
+rt-shm.workspace = true
+rt-tracker-pt.workspace = true
+rt-udp.workspace = true
+rt-install = { path = "../rt-install" }
+eframe = { version = "0.32.3", default-features = false, features = ["glow", "wayland", "x11", "default_fonts"] }
+log = "0.4.35"
+env_logger = "0.11.13"
+
+[lints]
+workspace = true

@@ -186,11 +186,7 @@ impl Pipeline {
             Command::ToggleEnabled => st.enabled = !st.enabled,
             Command::SetFrozen(f) => st.frozen = f,
             Command::ToggleFrozen => st.frozen = !st.frozen,
-            Command::SetMapping(m) => {
-                let center = st.raw;
-                self.mapper = Mapper::new(*m);
-                self.mapper.center(&center);
-            }
+            Command::SetMapping(m) => self.mapper.set_config(*m),
             Command::SetFilter(f) => self.filter = f,
             Command::Stop => unreachable!("handled by run loop"),
         }
@@ -203,9 +199,49 @@ pub struct PipelineHandle {
     thread: Option<JoinHandle<Result<()>>>,
 }
 
+/// Forwards global hotkey events to a pipeline; dropping it unbinds.
+pub struct HotkeyBinding {
+    _hotkeys: rt_hotkeys::Hotkeys,
+}
+
+/// Map a hotkey event to a pipeline command.
+pub fn hotkey_command(ev: rt_hotkeys::HotkeyEvent) -> Option<Command> {
+    use rt_hotkeys::Action;
+    match (ev.action, ev.pressed) {
+        (Action::ZeroHold, p) => Some(Command::SetEnabled(!p)),
+        (_, false) => None,
+        (Action::Center, true) => Some(Command::Center),
+        (Action::Toggle, true) => Some(Command::ToggleEnabled),
+        (Action::Freeze, true) => Some(Command::ToggleFrozen),
+    }
+}
+
 impl PipelineHandle {
     pub fn send(&self, cmd: Command) {
         let _ = self.tx.send(cmd);
+    }
+
+    /// Start listening for `bindings` and forward them to this pipeline.
+    /// Returns `Ok(None)` when there are no bindings.
+    pub fn bind_hotkeys(&self, bindings: &[rt_hotkeys::Binding]) -> Result<Option<HotkeyBinding>> {
+        if bindings.is_empty() {
+            return Ok(None);
+        }
+        let (hotkeys, rx) = rt_hotkeys::Hotkeys::start(bindings.to_vec())?;
+        let tx = self.tx.clone();
+        std::thread::Builder::new()
+            .name("rustytrack-hotkeys".into())
+            .spawn(move || {
+                // Ends when the listener stops and drops its sender.
+                for ev in rx {
+                    if let Some(cmd) = hotkey_command(ev)
+                        && tx.send(cmd).is_err()
+                    {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Some(HotkeyBinding { _hotkeys: hotkeys }))
     }
 
     pub fn status(&self) -> Status {
@@ -287,6 +323,22 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(2), "timed out");
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn hotkey_mapping() {
+        use rt_hotkeys::{Action, HotkeyEvent};
+        let ev = |action, pressed| hotkey_command(HotkeyEvent { action, pressed });
+        assert!(matches!(ev(Action::Center, true), Some(Command::Center)));
+        assert!(ev(Action::Center, false).is_none());
+        assert!(matches!(
+            ev(Action::ZeroHold, true),
+            Some(Command::SetEnabled(false))
+        ));
+        assert!(matches!(
+            ev(Action::ZeroHold, false),
+            Some(Command::SetEnabled(true))
+        ));
     }
 
     #[test]

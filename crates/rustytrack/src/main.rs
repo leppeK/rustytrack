@@ -279,6 +279,10 @@ fn fmt_pose(p: &Pose) -> String {
 
 fn track(profile: &Profile, print: bool) -> Result<()> {
     let handle = Pipeline::from_profile(profile)?.spawn()?;
+    let _hotkeys = handle.bind_hotkeys(&profile.hotkeys).unwrap_or_else(|e| {
+        log::warn!("hotkeys disabled: {e}");
+        None
+    });
     let quit = Arc::new(AtomicBool::new(false));
     {
         let q = quit.clone();
