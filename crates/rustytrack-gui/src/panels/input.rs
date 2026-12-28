@@ -1,4 +1,4 @@
-use eframe::egui::{self, DragValue, Slider};
+use eframe::egui::{self, DragValue, RichText, Slider};
 use rt_camera::ControlInfo;
 use rt_camera::{CameraConfig, DeviceInfo};
 use rt_pipeline::profile::{InputConfig, ModelConfig, ModelKind};
@@ -7,6 +7,27 @@ use rt_udp::UdpInputConfig;
 
 use crate::format::truncate;
 use crate::theme::{self, label};
+
+/// What the running tracker reports.
+#[derive(Clone, Copy)]
+pub struct Live<'a> {
+    /// The input as the tracker has it; `None` while stopped.
+    pub applied: Option<&'a InputConfig>,
+    pub exposure: Option<i32>,
+}
+
+/// Marks a setting that needs a restart, highlighted while one is pending.
+/// Always takes the same space.
+fn restart_mark(ui: &mut egui::Ui, pending: bool) {
+    let text = RichText::new("restart").small();
+    let text = if pending {
+        text.color(theme::WARN)
+    } else {
+        text.weak()
+    };
+    ui.label(text)
+        .on_hover_text("Changes here take effect after restarting tracking");
+}
 
 #[derive(Default)]
 pub struct InputState {
@@ -17,7 +38,7 @@ pub struct InputState {
 }
 
 impl InputState {
-    pub fn show(&mut self, ui: &mut egui::Ui, input: &mut InputConfig) {
+    pub fn show(&mut self, ui: &mut egui::Ui, input: &mut InputConfig, live: Live) {
         let is_udp = matches!(input, InputConfig::Udp(_));
         let mut udp = is_udp;
         theme::card(ui, "Source", |ui| {
@@ -26,6 +47,10 @@ impl InputState {
                     .on_hover_text("DelanClip, TrackClip or a cap with IR LEDs");
                 ui.selectable_value(&mut udp, true, "📶 Network (UDP)")
                     .on_hover_text("opentrack UDP format: phone apps and other trackers");
+                let changed = live
+                    .applied
+                    .is_some_and(|a| matches!(a, InputConfig::Udp(_)) != udp);
+                restart_mark(ui, changed);
             });
         });
         if udp != is_udp {
@@ -59,14 +84,25 @@ impl InputState {
                 tracker,
                 model,
             } => {
-                self.camera(ui, camera);
+                self.camera(ui, camera, tracker, live);
                 model_card(ui, model);
-                tracker_card(ui, tracker);
+                let led = !camera.auto_exposure && camera.exposure.is_none();
+                tracker_card(ui, tracker, led && tracker.auto_exposure);
             }
         }
     }
 
-    fn camera(&mut self, ui: &mut egui::Ui, c: &mut CameraConfig) {
+    fn camera(
+        &mut self,
+        ui: &mut egui::Ui,
+        c: &mut CameraConfig,
+        tracker: &mut PointTrackerConfig,
+        live: Live,
+    ) {
+        let applied = match live.applied {
+            Some(InputConfig::Point { camera, .. }) => Some(camera),
+            _ => None,
+        };
         let devices = self
             .devices
             .get_or_insert_with(|| rt_camera::list_devices().map_err(|e| e.to_string()));
@@ -76,6 +112,7 @@ impl InputState {
             theme::form(ui, "camera", |ui| {
                 label(ui, "Device", "Detected cameras");
                 ui.horizontal(|ui| {
+                    restart_mark(ui, applied.is_some_and(|a| a.device != c.device));
                     let selected = list
                         .iter()
                         .find(|d| d.path == c.device)
@@ -105,6 +142,9 @@ impl InputState {
                 let modes = modes(list, &c.device);
                 label(ui, "Video mode", "Width × height at frames per second");
                 ui.horizontal(|ui| {
+                    let changed = applied
+                        .is_some_and(|a| (a.width, a.height, a.fps) != (c.width, c.height, c.fps));
+                    restart_mark(ui, changed);
                     ui.add(DragValue::new(&mut c.width).range(1..=4096).suffix(" px"));
                     ui.label("×");
                     ui.add(DragValue::new(&mut c.height).range(1..=4096).suffix(" px"));
@@ -129,22 +169,13 @@ impl InputState {
 
                 let dev = list.iter().find(|d| d.path == c.device);
                 let ctl = |id| dev.and_then(|d| d.control(id));
-                label(
+                exposure_rows(
                     ui,
-                    "Camera auto exposure",
-                    "Leave off for IR tracking; rustytrack adjusts to the LEDs itself",
+                    c,
+                    &mut tracker.auto_exposure,
+                    ctl(rt_camera::types::cid::EXPOSURE_ABSOLUTE),
+                    live.exposure,
                 );
-                ui.checkbox(&mut c.auto_exposure, "Let the camera decide");
-                ui.end_row();
-                label(ui, "Exposure", "Fixed value in device units");
-                ui.add_enabled_ui(!c.auto_exposure, |ui| {
-                    optional(
-                        ui,
-                        &mut c.exposure,
-                        ctl(rt_camera::types::cid::EXPOSURE_ABSOLUTE),
-                    )
-                });
-                ui.end_row();
                 label(ui, "Gain", "Fixed value in device units");
                 optional(ui, &mut c.gain, ctl(rt_camera::types::cid::GAIN));
                 ui.end_row();
@@ -152,14 +183,12 @@ impl InputState {
             let error = devices.as_ref().err();
             theme::hint(
                 ui,
-                error.map_or(
-                    "Input changes take effect after restarting tracking.",
-                    String::as_str,
-                ),
+                error.map_or("Other settings apply immediately.", String::as_str),
             );
         });
         if reset {
             *c = CameraConfig::default();
+            tracker.auto_exposure = true;
         }
         if refresh {
             self.devices = None;
@@ -184,6 +213,76 @@ fn modes(devices: &[DeviceInfo], path: &str) -> Vec<(u32, u32, u32)> {
     out.sort_unstable();
     out.dedup();
     out
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Exposure {
+    Led,
+    Manual,
+    Camera,
+}
+
+/// Who sets the exposure, and its value: editable in manual mode, otherwise
+/// the live one.
+fn exposure_rows(
+    ui: &mut egui::Ui,
+    c: &mut CameraConfig,
+    led_auto: &mut bool,
+    info: Option<&ControlInfo>,
+    live: Option<i32>,
+) {
+    let mode = if c.auto_exposure {
+        Exposure::Camera
+    } else if c.exposure.is_none() && *led_auto {
+        Exposure::Led
+    } else {
+        Exposure::Manual
+    };
+    let mut next = mode;
+    label(
+        ui,
+        "Exposure",
+        "LED auto adjusts to the LEDs and is best for IR tracking",
+    );
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut next, Exposure::Led, "LED auto");
+        ui.selectable_value(&mut next, Exposure::Manual, "Manual");
+        ui.selectable_value(&mut next, Exposure::Camera, "Camera auto");
+    });
+    ui.end_row();
+
+    let range = info.map(|i| (clamp_i32(i.min), clamp_i32(i.max), clamp_i32(i.value)));
+    if next != mode {
+        c.auto_exposure = next == Exposure::Camera;
+        c.exposure = match next {
+            // Start from what is in effect now.
+            Exposure::Manual => live.or(range.map(|r| r.2)),
+            Exposure::Led | Exposure::Camera => None,
+        };
+        *led_auto = next == Exposure::Led;
+    }
+
+    label(ui, "Exposure value", "In device units");
+    match range {
+        None => {
+            ui.weak("not available for this camera");
+        }
+        Some((min, max, current)) => {
+            let mut shown = match next {
+                Exposure::Manual => c.exposure.or(live),
+                _ => live,
+            }
+            .unwrap_or(current)
+            .clamp(min, max);
+            let slider = Slider::new(&mut shown, min..=max)
+                .logarithmic(max > 1000)
+                .clamping(egui::SliderClamping::Never);
+            if ui.add_enabled(next == Exposure::Manual, slider).changed() {
+                c.exposure = Some(shown);
+            }
+        }
+    }
+    ui.end_row();
 }
 
 /// Optional camera control; unchecked keeps the camera's setting. With a known
@@ -300,7 +399,8 @@ fn model_card(ui: &mut egui::Ui, m: &mut ModelConfig) {
     }
 }
 
-fn tracker_card(ui: &mut egui::Ui, t: &mut PointTrackerConfig) {
+fn tracker_card(ui: &mut egui::Ui, t: &mut PointTrackerConfig, led_auto: bool) {
+    let auto_exposure = t.auto_exposure;
     let reset = theme::card_reset(ui, "LED detection", |ui| {
         theme::form(ui, "tracker", |ui| {
             label(
@@ -309,13 +409,6 @@ fn tracker_card(ui: &mut egui::Ui, t: &mut PointTrackerConfig) {
                 "Pixels brighter than this count as LED",
             );
             ui.add(Slider::new(&mut t.blob.threshold, 1..=254));
-            ui.end_row();
-            label(
-                ui,
-                "LED auto exposure",
-                "Off while an exposure is set or camera auto exposure is on",
-            );
-            ui.checkbox(&mut t.auto_exposure, "Adjust to the LEDs");
             ui.end_row();
             label(
                 ui,
@@ -354,15 +447,16 @@ fn tracker_card(ui: &mut egui::Ui, t: &mut PointTrackerConfig) {
                         "Target LED brightness",
                         "Peak brightness auto exposure aims for (0–255)",
                     );
-                    ui.add_enabled(
-                        t.auto_exposure,
-                        Slider::new(&mut t.ae_target_peak, 180..=230),
-                    );
+                    ui.add_enabled(led_auto, Slider::new(&mut t.ae_target_peak, 180..=230));
                     ui.end_row();
                 });
             });
     });
     if reset {
-        *t = PointTrackerConfig::default();
+        // The exposure mode belongs to the camera card.
+        *t = PointTrackerConfig {
+            auto_exposure,
+            ..Default::default()
+        };
     }
 }

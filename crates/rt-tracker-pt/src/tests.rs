@@ -184,7 +184,10 @@ fn renderer_matches_physical_convention() {
     assert!((p0[0].x - p0[2].x).abs() < 1e-6);
     // The outer LEDs are closer to the camera than the reference LED, so they
     // move image-left relative to it (verified on a real DelanClip).
-    assert!(p1[2].x < p1[0].x, "bottom LED should move image-left: {p1:?}");
+    assert!(
+        p1[2].x < p1[0].x,
+        "bottom LED should move image-left: {p1:?}"
+    );
     // Moving right (x +) moves everything to image-left.
     let moved = SyntheticCam::project(&m, &Pose::new(0.0, 0.0, 0.0, 5.0, 0.0, -60.0));
     assert!(moved[0].x < p0[0].x);
@@ -332,4 +335,38 @@ fn auto_exposure_can_be_disabled() {
     }
     assert_eq!(scene.lock().unwrap().exposure, Some(625));
     assert_eq!(t.stats().ae, AeState::Off);
+}
+
+#[test]
+fn settings_change_live_without_losing_track() {
+    let (mut t, pose) = tracker(PointModel::delanclip());
+    for i in 0..=120 {
+        *pose.lock().unwrap() = sweep(i);
+        let mut config = t.config().clone();
+        match i {
+            20 => config.blob.threshold = 100,
+            40 => config.hfov_deg = 60.0,
+            60 => config.hfov_deg = PointTrackerConfig::default().hfov_deg,
+            _ => {}
+        }
+        t.set_config(config);
+        if i == 80 {
+            let mut model = PointModel::delanclip();
+            model.head_offset = [0.0, 0.0, -10.0];
+            t.set_model(model);
+            assert!(t.prev.is_some(), "same geometry keeps the solution");
+            t.set_model(PointModel::delanclip());
+        }
+        let got = t.poll(Duration::ZERO).unwrap().expect("tracking").pose;
+        if !(40..60).contains(&i) {
+            assert_close(&got, &sweep(i), 1.5, 1.5);
+        }
+    }
+    // A new threshold reaches the existing detector.
+    let mut config = t.config().clone();
+    config.blob.threshold = 255;
+    t.set_config(config);
+    assert!(t.poll(Duration::ZERO).unwrap().is_none());
+    t.set_model(PointModel::cap(4.0, 6.0, 10.0));
+    assert!(t.prev.is_none());
 }

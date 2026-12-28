@@ -138,10 +138,47 @@ impl PointTracker {
         self.preview.handle.clone()
     }
 
+    /// Keeps the previous solution if only the head offset changed.
     pub fn set_model(&mut self, model: PointModel) {
+        if model.kind != self.model.kind || model.points != self.model.points {
+            self.shape = ShapeModel::new(&model);
+            self.prev = None;
+        }
         self.model = model;
-        self.shape = ShapeModel::new(&model);
-        self.prev = None;
+    }
+
+    pub fn config(&self) -> &PointTrackerConfig {
+        &self.config
+    }
+
+    /// Applies new settings from the next frame on.
+    pub fn set_config(&mut self, config: PointTrackerConfig) {
+        if let Some(i) = self.intrinsics {
+            self.intrinsics = Some(CameraIntrinsics::from_hfov(
+                i.width,
+                i.height,
+                config.hfov_deg,
+            ));
+        }
+        if let Some(detector) = &mut self.detector {
+            detector.set_config(config.blob.clone());
+        }
+        self.set_auto_exposure(config.auto_exposure);
+        self.config = config;
+    }
+
+    /// Whether to adjust the exposure, where the source allows it
+    /// ([`FrameSource::exposure_range`]).
+    pub fn set_auto_exposure(&mut self, on: bool) {
+        if on != self.config.auto_exposure {
+            self.ae = ae::AutoExposure::default();
+            self.config.auto_exposure = on;
+        }
+    }
+
+    /// The frame source, for camera controls.
+    pub fn source_mut(&mut self) -> &mut dyn FrameSource {
+        self.source.as_mut()
     }
 
     fn track(&mut self, frame: &rt_core::Frame) -> Option<select::Selection> {
@@ -249,6 +286,10 @@ impl PointTracker {
 impl PoseSource for PointTracker {
     fn name(&self) -> &str {
         "point tracker"
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
     }
 
     fn start(&mut self) -> Result<()> {

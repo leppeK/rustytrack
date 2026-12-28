@@ -9,10 +9,12 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use rt_camera::types::cid;
 use rt_core::{Filter, Output, Pose, PoseSource, Result, TimedPose};
 use rt_mapping::{Mapper, MappingConfig};
-use rt_tracker_pt::GOOD_CONFIDENCE;
+use rt_tracker_pt::{GOOD_CONFIDENCE, PointTracker, PointTrackerConfig};
 
+use profile::ModelConfig;
 pub use profile::Profile;
 pub use rt_tracker_pt::{PreviewFrame, PreviewHandle};
 
@@ -23,6 +25,8 @@ struct Diagnostics {
     startup: Vec<String>,
     /// The current pose source error; cleared when the source recovers.
     source: Option<String>,
+    /// Why the last [`SourceCommand`] had no effect.
+    command: Option<String>,
     /// Outputs whose last write failed, by output index.
     write: Vec<Option<String>>,
 }
@@ -32,6 +36,7 @@ impl Diagnostics {
         self.startup
             .iter()
             .chain(&self.source)
+            .chain(&self.command)
             .chain(self.write.iter().flatten())
             .cloned()
             .collect()
@@ -105,7 +110,61 @@ impl Centering {
     }
 }
 
+/// Who decides the camera exposure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExposureMode {
+    /// The point tracker adjusts it to the LEDs.
+    Led,
+    /// The camera's own auto exposure.
+    Camera,
+    /// A fixed value in device units.
+    Manual(i32),
+}
+
+/// Settings of the running pose source.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SourceCommand {
+    /// A V4L2 control, clamped to the device's range.
+    SetCameraControl {
+        id: u32,
+        value: i64,
+    },
+    SetExposure(ExposureMode),
+    SetTrackerConfig(PointTrackerConfig),
+    SetModel(ModelConfig),
+}
+
+fn apply_source(source: &mut dyn PoseSource, cmd: SourceCommand) -> Result<()> {
+    let tracker = source
+        .as_any_mut()
+        .and_then(|a| a.downcast_mut::<PointTracker>())
+        .ok_or_else(|| rt_core::Error::Unsupported("this input has no camera settings".into()))?;
+    match cmd {
+        SourceCommand::SetCameraControl { id, value } => {
+            tracker.source_mut().set_control(id, value)?;
+        }
+        SourceCommand::SetExposure(mode) => {
+            tracker.set_auto_exposure(mode == ExposureMode::Led);
+            let camera = tracker.source_mut();
+            match mode {
+                ExposureMode::Camera => camera.set_control(cid::EXPOSURE_AUTO, 0)?,
+                // 1 is V4L2_EXPOSURE_MANUAL.
+                ExposureMode::Led => camera.set_control(cid::EXPOSURE_AUTO, 1)?,
+                ExposureMode::Manual(value) => {
+                    camera.set_control(cid::EXPOSURE_AUTO, 1)?;
+                    camera.set_control(cid::EXPOSURE_ABSOLUTE, value.into())?;
+                }
+            }
+        }
+        SourceCommand::SetTrackerConfig(config) => tracker.set_config(config),
+        SourceCommand::SetModel(model) => tracker.set_model(model.build()),
+    }
+    Ok(())
+}
+
 pub enum Command {
+    /// Change the running source; ignored, with a diagnostic, if it cannot.
+    Source(SourceCommand),
     /// Take a new zero reference once the pose is good and steady.
     Center,
     /// Enable/disable output (disabled sends the neutral pose).
@@ -231,6 +290,17 @@ impl Pipeline {
                         self.source.stop()?;
                         return Ok(());
                     }
+                    Ok(Command::Source(cmd)) => {
+                        let error = apply_source(self.source.as_mut(), cmd)
+                            .err()
+                            .map(|e| format!("setting not applied: {e}"));
+                        if let Some(e) = &error {
+                            log::warn!("{e}");
+                        }
+                        if let Ok(mut d) = diagnostics.lock() {
+                            d.command = error;
+                        }
+                    }
                     Ok(cmd) => self.apply(cmd, &mut st, &mut centering),
                     Err(TryRecvError::Empty) => break,
                 }
@@ -323,7 +393,7 @@ impl Pipeline {
             Command::ToggleFrozen => st.frozen = !st.frozen,
             Command::SetMapping(m) => self.mapper.set_config(*m),
             Command::SetFilter(f) => self.filter = f,
-            Command::Stop => unreachable!("handled by run loop"),
+            Command::Stop | Command::Source(_) => unreachable!("handled by run loop"),
         }
     }
 }
@@ -621,5 +691,174 @@ mod tests {
         assert!(!h.status().centre_pending);
 
         h.stop().unwrap();
+    }
+
+    /// A camera that shows nothing and records what it is told.
+    #[derive(Default)]
+    struct FakeCamera {
+        log: Arc<Mutex<CameraLog>>,
+        buf: Vec<u8>,
+    }
+
+    #[derive(Default)]
+    struct CameraLog {
+        controls: Vec<(u32, i64)>,
+        /// Values set by the tracker's auto-exposure.
+        auto: Vec<i32>,
+        exposure: i32,
+        fixed: bool,
+    }
+
+    impl rt_core::FrameSource for FakeCamera {
+        fn name(&self) -> &str {
+            "fake"
+        }
+        fn start(&mut self) -> Result<()> {
+            Ok(())
+        }
+        fn stop(&mut self) -> Result<()> {
+            Ok(())
+        }
+        fn next_frame(&mut self, _: Duration) -> Result<rt_core::Frame<'_>> {
+            std::thread::sleep(Duration::from_millis(1));
+            self.buf.resize(64 * 48, 0);
+            Ok(rt_core::Frame {
+                width: 64,
+                height: 48,
+                stride: 64,
+                format: rt_core::PixelFormat::Gray8,
+                data: &self.buf,
+                timestamp: Instant::now(),
+                sequence: 0,
+            })
+        }
+        fn set_exposure(&mut self, value: i32) -> Result<()> {
+            let mut log = self.log.lock().unwrap();
+            log.auto.push(value);
+            log.exposure = value;
+            Ok(())
+        }
+        fn set_control(&mut self, id: u32, value: i64) -> Result<()> {
+            let mut log = self.log.lock().unwrap();
+            log.controls.push((id, value));
+            if id == cid::EXPOSURE_ABSOLUTE {
+                log.exposure = value as i32;
+                log.fixed = true;
+            } else if id == cid::EXPOSURE_AUTO {
+                log.fixed = value != 1;
+            }
+            Ok(())
+        }
+        fn exposure_range(&self) -> Option<(i32, i32)> {
+            (!self.log.lock().unwrap().fixed).then_some((1, 10_000))
+        }
+        fn exposure(&self) -> Option<i32> {
+            Some(self.log.lock().unwrap().exposure)
+        }
+    }
+
+    #[test]
+    fn source_commands_reach_the_running_tracker() {
+        let camera = FakeCamera::default();
+        let log = camera.log.clone();
+        log.lock().unwrap().exposure = 100;
+        let tracker = PointTracker::new(
+            Box::new(camera),
+            ModelConfig::default().build(),
+            PointTrackerConfig::default(),
+        );
+        let preview = tracker.preview();
+        let h = Pipeline::new(
+            Box::new(tracker),
+            Box::new(Identity),
+            MappingConfig::default(),
+            Vec::new(),
+        )
+        .spawn()
+        .unwrap();
+        let send = |c| h.send(Command::Source(c));
+        let auto_count = || log.lock().unwrap().auto.len();
+        let settle = || std::thread::sleep(Duration::from_millis(60));
+        wait_for(|| auto_count() > 0);
+
+        // Manual stops the tracker's auto exposure.
+        send(SourceCommand::SetExposure(ExposureMode::Manual(500)));
+        wait_for(|| {
+            log.lock()
+                .unwrap()
+                .controls
+                .contains(&(cid::EXPOSURE_ABSOLUTE, 500))
+        });
+        settle();
+        let count = auto_count();
+        settle();
+        assert_eq!(auto_count(), count);
+
+        // LED mode resumes from the current value.
+        send(SourceCommand::SetExposure(ExposureMode::Led));
+        wait_for(|| auto_count() > count);
+        assert_eq!(log.lock().unwrap().auto[count], 575);
+
+        send(SourceCommand::SetExposure(ExposureMode::Camera));
+        wait_for(|| {
+            log.lock()
+                .unwrap()
+                .controls
+                .contains(&(cid::EXPOSURE_AUTO, 0))
+        });
+        send(SourceCommand::SetCameraControl {
+            id: cid::GAIN,
+            value: 7,
+        });
+        wait_for(|| log.lock().unwrap().controls.contains(&(cid::GAIN, 7)));
+
+        // Tracker settings: LED auto exposure can be switched off with them.
+        send(SourceCommand::SetExposure(ExposureMode::Led));
+        send(SourceCommand::SetTrackerConfig(PointTrackerConfig {
+            auto_exposure: false,
+            ..Default::default()
+        }));
+        settle();
+        let count = auto_count();
+        settle();
+        assert_eq!(auto_count(), count);
+
+        send(SourceCommand::SetModel(ModelConfig {
+            kind: profile::ModelKind::Cap {
+                x: 4.0,
+                y: 6.0,
+                z: 10.0,
+            },
+            head_offset: [0.0; 3],
+        }));
+        let mut frame = PreviewFrame::default();
+        let start = Instant::now();
+        while frame.labels[0] != "apex" {
+            preview.copy_into(&mut frame);
+            assert!(start.elapsed() < Duration::from_secs(2), "timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(h.diagnostics().is_empty());
+        h.stop().unwrap();
+    }
+
+    #[test]
+    fn source_commands_are_reported_when_they_do_not_apply() {
+        let h = Pipeline::new(
+            Box::new(Scripted(Default::default())),
+            Box::new(Identity),
+            MappingConfig::default(),
+            Vec::new(),
+        )
+        .spawn()
+        .unwrap();
+        h.send(Command::Source(SourceCommand::SetExposure(
+            ExposureMode::Led,
+        )));
+        wait_for(|| {
+            h.diagnostics()
+                .iter()
+                .any(|d| d.contains("no camera settings"))
+        });
     }
 }

@@ -29,11 +29,11 @@ pub(crate) mod controls {
     use crate::types::ControlInfo;
     pub use crate::types::cid::*;
     /// `V4L2_EXPOSURE_AUTO`
-    const MODE_AUTO: i64 = 0;
+    pub const MODE_AUTO: i64 = 0;
     /// `V4L2_EXPOSURE_MANUAL`
-    const MODE_MANUAL: i64 = 1;
+    pub const MODE_MANUAL: i64 = 1;
     /// `V4L2_EXPOSURE_APERTURE_PRIORITY`, the only auto mode UVC cameras have.
-    const MODE_APERTURE_PRIORITY: i64 = 3;
+    pub const MODE_APERTURE_PRIORITY: i64 = 3;
 
     /// Switch to manual exposure.
     pub fn manual_exposure(_name: &str, mut set: impl FnMut(u32, i64) -> Result<()>) -> Result<()> {
@@ -116,6 +116,12 @@ pub struct Camera {
     /// Exposure range offered to software auto-exposure.
     ae_range: Option<(i32, i32)>,
     exposure: Option<i32>,
+    /// The user chose an exposure value, so software must leave it alone.
+    fixed_exposure: bool,
+    /// The camera's own auto exposure is on.
+    camera_auto: bool,
+    /// Controls as found when opening, for clamping.
+    ranges: Vec<ControlInfo>,
 }
 
 impl Camera {
@@ -139,16 +145,18 @@ impl Camera {
             inner,
             ae_range: None,
             exposure: None,
+            fixed_exposure: config.exposure.is_some(),
+            camera_auto: config.auto_exposure,
+            ranges: Vec::new(),
         };
+        camera.ranges = camera.controls();
         if let Some(c) = camera
-            .controls()
+            .ranges
             .iter()
             .find(|c| c.id == controls::EXPOSURE_ABSOLUTE)
         {
             camera.exposure = i32::try_from(c.value).ok();
-            if config.exposure.is_none() && !config.auto_exposure {
-                camera.ae_range = ae_range(c.min, c.max, config.fps);
-            }
+            camera.ae_range = ae_range(c.min, c.max, config.fps);
         }
         Ok(camera)
     }
@@ -156,6 +164,8 @@ impl Camera {
     /// Switch to manual exposure and set the absolute exposure value.
     pub fn set_exposure(&mut self, value: i32) -> Result<()> {
         dispatch!(&mut self.inner, c => {
+            // Shared, so that the inherent methods win over `FrameSource`'s.
+            let c = &*c;
             controls::manual_exposure(c.name(), |id, v| c.set_control(id, v))?;
             c.set_control(controls::EXPOSURE_ABSOLUTE, value.into())
         })?;
@@ -168,9 +178,40 @@ impl Camera {
         self.set_control(controls::GAIN, value.into())
     }
 
-    /// Set any control by its V4L2 id (see [`Camera::controls`]).
+    /// Set any control by its V4L2 id (see [`Camera::controls`]), clamped to
+    /// its range.
+    ///
+    /// Setting the exposure value stops software auto-exposure; switching the
+    /// exposure mode to manual allows it again, and the camera's auto mode
+    /// (0, or aperture priority if the device only has that) stops it.
     pub fn set_control(&mut self, id: u32, value: i64) -> Result<()> {
-        dispatch!(&mut self.inner, c => c.set_control(id, value))
+        let mut value = controls::clamp(&self.ranges, self.name(), id, "control", value);
+        let mut result = dispatch!(&self.inner, c => c.set_control(id, value));
+        if id == controls::EXPOSURE_AUTO && value == controls::MODE_AUTO && result.is_err() {
+            value = controls::MODE_APERTURE_PRIORITY;
+            result = dispatch!(&self.inner, c => c.set_control(id, value));
+        }
+        result?;
+        match id {
+            controls::EXPOSURE_AUTO => {
+                self.camera_auto = value != controls::MODE_MANUAL;
+                if !self.camera_auto {
+                    self.fixed_exposure = false;
+                    // The camera's auto mode may have moved it.
+                    self.exposure = self
+                        .controls()
+                        .iter()
+                        .find(|c| c.id == controls::EXPOSURE_ABSOLUTE)
+                        .and_then(|c| i32::try_from(c.value).ok());
+                }
+            }
+            controls::EXPOSURE_ABSOLUTE => {
+                self.fixed_exposure = true;
+                self.exposure = i32::try_from(value).ok();
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     /// Integer, boolean and menu controls with their current values.
@@ -206,12 +247,17 @@ impl FrameSource for Camera {
         Camera::set_exposure(self, value)
     }
 
+    fn set_control(&mut self, id: u32, value: i64) -> Result<()> {
+        Camera::set_control(self, id, value)
+    }
+
     fn exposure_range(&self) -> Option<(i32, i32)> {
         self.ae_range
+            .filter(|_| !self.fixed_exposure && !self.camera_auto)
     }
 
     fn exposure(&self) -> Option<i32> {
-        self.exposure
+        self.exposure.filter(|_| !self.camera_auto)
     }
 }
 
@@ -261,6 +307,34 @@ mod tests {
         grab(Backend::Native);
         #[cfg(feature = "v4l-fallback")]
         grab(Backend::V4lCrate);
+    }
+
+    /// Needs a free camera at /dev/video0 with manual exposure.
+    #[test]
+    #[ignore = "requires hardware: a camera at /dev/video0"]
+    fn exposure_changes_while_streaming() {
+        use controls::{EXPOSURE_ABSOLUTE, EXPOSURE_AUTO, MODE_MANUAL};
+        let mut cam = Camera::open(&CameraConfig::default()).expect("open /dev/video0");
+        cam.start().unwrap();
+        cam.next_frame(Duration::from_secs(5)).expect("frame");
+        let read = |cam: &Camera| {
+            cam.controls()
+                .iter()
+                .find(|c| c.id == EXPOSURE_ABSOLUTE)
+                .map(|c| c.value)
+                .expect("exposure control")
+        };
+        let before = read(&cam);
+        for value in [200, 300] {
+            FrameSource::set_control(&mut cam, EXPOSURE_ABSOLUTE, value).unwrap();
+            cam.next_frame(Duration::from_secs(5)).expect("frame");
+            assert_eq!(read(&cam), value);
+            assert_eq!(cam.exposure_range(), None);
+        }
+        cam.set_control(EXPOSURE_AUTO, MODE_MANUAL).unwrap();
+        assert!(cam.exposure_range().is_some());
+        assert_eq!(cam.exposure(), Some(300));
+        cam.set_control(EXPOSURE_ABSOLUTE, before).unwrap();
     }
 
     #[cfg(not(feature = "v4l-fallback"))]

@@ -86,6 +86,11 @@ impl BlobDetector {
         }
     }
 
+    /// Replaces the settings; the buffers only depend on the frame size.
+    pub fn set_config(&mut self, config: BlobConfig) {
+        self.config = config;
+    }
+
     /// Peak luma of each blob returned by the last [`BlobDetector::detect`].
     pub fn peaks(&self) -> &[u8] {
         &self.peaks

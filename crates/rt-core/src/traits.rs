@@ -19,6 +19,11 @@ pub trait FrameSource: Send {
     fn set_exposure(&mut self, _value: i32) -> Result<()> {
         Err(Error::Unsupported("exposure control".into()))
     }
+    /// Set a camera control by its V4L2 id while the source is running,
+    /// clamped to the device's range.
+    fn set_control(&mut self, _id: u32, _value: i64) -> Result<()> {
+        Err(Error::Unsupported("camera controls".into()))
+    }
     /// The range software auto-exposure may use, or `None` if it must leave
     /// exposure alone (no control, or the user chose a setting). The upper
     /// bound should not exceed the frame period.
@@ -40,6 +45,10 @@ pub trait PoseSource: Send {
     /// Block until a new pose is available or `timeout` elapses.
     /// `Ok(None)` = ran normally but no valid pose (e.g. points lost).
     fn poll(&mut self, timeout: Duration) -> Result<Option<TimedPose>>;
+    /// Access to the concrete source, for settings that only some have.
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        None
+    }
 }
 
 /// A smoothing filter. `dt` is seconds since the previous call (> 0).

@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Margin, RichText, Sense, vec2};
 use rt_mapping::MappingConfig;
@@ -17,6 +17,8 @@ use crate::prefs::Prefs;
 use crate::theme;
 
 const FRAME: Duration = Duration::from_millis(33);
+/// Least time between live updates while a control is being dragged.
+const DRAG_INTERVAL: Duration = Duration::from_millis(100);
 const SIDEBAR_WIDTH: f32 = 188.0;
 /// Widest a settings page gets, for readability.
 const PAGE_WIDTH: f32 = 860.0;
@@ -95,6 +97,8 @@ pub struct App {
     doc: Document,
     /// The profile the running pipeline was started or last updated with.
     applied: Option<Profile>,
+    /// When settings were last sent to the running pipeline.
+    sent: Instant,
     bound_hotkeys: Vec<rt_hotkeys::Binding>,
     page: Page,
     prefs: Prefs,
@@ -118,6 +122,7 @@ impl App {
             backend: Box::new(LocalBackend::default()),
             doc: Document::new(),
             applied: None,
+            sent: Instant::now(),
             page: Page::from_id(&prefs.page),
             saved_prefs: prefs.clone(),
             prefs,
@@ -185,17 +190,12 @@ impl App {
         }
     }
 
-    /// Sends filter and mapping edits to the running pipeline.
+    /// Sends edits that need no restart to the running pipeline.
     fn apply_live(&mut self, ctx: &egui::Context) {
         let Some(applied) = &mut self.applied else {
             return;
         };
         let current = &self.doc.profile;
-        if applied.filter != current.filter {
-            applied.filter = current.filter.clone();
-            self.backend
-                .send(Command::SetFilter(rt_filter::build(&current.filter)));
-        }
         // Unbound while capturing, so pressing a bound input does not fire it.
         let hotkeys: &[_] = if self.hotkeys.capturing() {
             &[]
@@ -208,13 +208,28 @@ impl App {
                 self.error = Some(format!("Cannot bind hotkeys: {e}"));
             }
         }
-        // Wait until a drag has finished instead of sending every frame.
-        if applied.mapping != current.mapping && !ctx.input(|i| i.pointer.any_down()) {
+        // A drag changes values every frame; repaints keep coming while
+        // running, so the last value is always sent.
+        if ctx.input(|i| i.pointer.any_down()) && self.sent.elapsed() < DRAG_INTERVAL {
+            return;
+        }
+        if applied.filter != current.filter {
+            applied.filter = current.filter.clone();
+            self.sent = Instant::now();
+            self.backend
+                .send(Command::SetFilter(rt_filter::build(&current.filter)));
+        }
+        if applied.mapping != current.mapping {
             applied.mapping = current.mapping.clone();
+            self.sent = Instant::now();
             self.backend
                 .send(Command::SetMapping(Box::new(MappingConfig::clone(
                     &current.mapping,
                 ))));
+        }
+        for cmd in document::live_changes(&mut applied.input, &current.input) {
+            self.sent = Instant::now();
+            self.backend.send(Command::Source(cmd));
         }
     }
 
@@ -460,7 +475,7 @@ impl App {
                     if ui.button("⟳ Restart now").clicked() {
                         self.start();
                     }
-                    let text = "⚠ Restart tracking to apply input / output changes";
+                    let text = "⚠ Restart tracking to apply device / output changes";
                     notice(ui, text, text, theme::WARN);
                 } else if let Some(first) = diagnostics.first() {
                     let more = match diagnostics.len() {
@@ -492,6 +507,10 @@ impl App {
         let height = ui.available_height();
         let profile = &mut self.doc.profile;
         let running = self.backend.is_running();
+        let live = panels::input::Live {
+            applied: self.applied.as_ref().map(|a| &a.input),
+            exposure: self.preview.stats().and_then(|s| s.exposure),
+        };
         match self.page {
             Page::Tracking => panels::tracking::show(
                 ui,
@@ -511,7 +530,7 @@ impl App {
                         let preview = (width * 0.4).floor();
                         ui.vertical(|ui| {
                             ui.set_width(width - preview - 8.0);
-                            self.input.show(ui, &mut profile.input);
+                            self.input.show(ui, &mut profile.input, live);
                         });
                         ui.vertical(|ui| {
                             ui.set_width(preview);
@@ -521,7 +540,7 @@ impl App {
                     });
                 } else {
                     self.preview.show(ui, running, &profile.input, 220.0);
-                    self.input.show(ui, &mut profile.input);
+                    self.input.show(ui, &mut profile.input, live);
                 }
             }
             Page::Filter => panels::filter::show(ui, &mut profile.filter),

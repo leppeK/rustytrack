@@ -95,7 +95,7 @@ impl PreviewView {
             return;
         }
 
-        // The slider value, so tuning is visible before restarting.
+        // The slider value, so tuning is visible while stopped too.
         let threshold = self.thresholded.then_some(tracker.blob.threshold);
         let key = (f.counter, threshold);
         if self.texture.is_none() || self.shown != key {
