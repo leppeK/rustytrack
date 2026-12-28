@@ -147,6 +147,9 @@ fn steam_games(home: &Path) -> Vec<Game> {
             let Ok(app) = parse_app_manifest(&text) else {
                 continue;
             };
+            if is_steam_tool(&app.name) {
+                continue;
+            }
             let pfx = steamapps
                 .join("compatdata")
                 .join(app.appid.to_string())
@@ -166,6 +169,17 @@ fn steam_games(home: &Path) -> Vec<Game> {
         }
     }
     games
+}
+
+/// Proton, Steam runtimes and redistributables show up as apps but aren't games.
+fn is_steam_tool(name: &str) -> bool {
+    const TOOLS: [&str; 4] = [
+        "Proton",
+        "Steam Linux Runtime",
+        "Steamworks Common Redistributables",
+        "Steam Runtime",
+    ];
+    TOOLS.iter().any(|t| name.starts_with(t))
 }
 
 /// Native Linux War Thunder: from the Steam install (`linux64/aces`), or a
@@ -505,5 +519,25 @@ mod tests {
         }
         let games = discover(home).unwrap();
         assert_eq!(games.iter().filter(|g| g.name == "Five").count(), 1);
+    }
+
+    #[test]
+    fn steam_tools_are_not_games() {
+        for n in [
+            "Proton 9.0",
+            "Proton Experimental",
+            "Proton EasyAntiCheat Runtime",
+            "Steam Linux Runtime 3.0 (sniper)",
+            "Steamworks Common Redistributables",
+        ] {
+            assert!(is_steam_tool(n), "{n}");
+        }
+        for n in [
+            "War Thunder",
+            "DCS World Steam Edition",
+            "IL-2 Sturmovik: Great Battles",
+        ] {
+            assert!(!is_steam_tool(n), "{n}");
+        }
     }
 }
