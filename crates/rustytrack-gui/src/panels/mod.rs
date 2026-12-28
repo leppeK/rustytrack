@@ -5,4 +5,5 @@ pub mod input;
 pub mod mapping;
 pub mod outputs;
 pub mod preview;
+pub mod settings;
 pub mod tracking;

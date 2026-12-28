@@ -3,6 +3,7 @@ use rt_core::Axis;
 use rt_mapping::{AxisConfig, Curve, MappingConfig};
 
 use crate::curve_edit;
+use crate::theme::{self, label};
 
 const HIT_RADIUS: f32 = 10.0;
 
@@ -37,77 +38,121 @@ fn axis_mut(m: &mut MappingConfig, axis: Axis) -> &mut AxisConfig {
 }
 
 impl MappingState {
-    pub fn show(&mut self, ui: &mut egui::Ui, mapping: &mut MappingConfig) {
-        ui.checkbox(&mut mapping.relative_translation, "Relative translation")
-            .on_hover_text("Move in the direction the head is facing");
+    /// `height` is the visible height of the page.
+    pub fn show(&mut self, ui: &mut egui::Ui, mapping: &mut MappingConfig, height: f32) {
         ui.horizontal(|ui| {
             for a in Axis::ALL {
+                let on = self.axis == a;
                 if ui
-                    .selectable_value(&mut self.axis, a, format!("{a:?}"))
+                    .add_sized(
+                        vec2(70.0, 30.0),
+                        egui::Button::selectable(on, format!("{a:?}")),
+                    )
                     .clicked()
                 {
+                    self.axis = a;
                     self.dragging = None;
                 }
             }
+            ui.add_space(16.0);
+            ui.checkbox(&mut mapping.relative_translation, "Relative translation")
+                .on_hover_text("Move in the direction the head is facing");
         });
-        ui.separator();
-        let unit = if self.axis.is_rotation() { "°" } else { " cm" };
+        let rotation = self.axis.is_rotation();
+        let unit = if rotation { "°" } else { " cm" };
         let c = axis_mut(mapping, self.axis);
-        ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut c.enabled, "Enabled");
-            ui.checkbox(&mut c.invert, "Invert");
-            let mut limited = c.limit.is_some();
-            if ui.checkbox(&mut limited, "Limit").changed() {
-                c.limit = limited.then_some(if self.axis.is_rotation() { 180.0 } else { 30.0 });
-            }
-            if let Some(l) = &mut c.limit {
-                ui.add(DragValue::new(l).range(0.0..=360.0).suffix(unit));
-            }
-            ui.label("Offset");
-            ui.add(DragValue::new(&mut c.offset).speed(0.1).suffix(unit));
+        let reset = theme::card_reset(ui, "Axis settings", |ui| {
+            theme::form(ui, "axis", |ui| {
+                label(
+                    ui,
+                    "Axis",
+                    "Disabled axes send zero; inverted ones flip direction",
+                );
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut c.enabled, "Enabled");
+                    ui.checkbox(&mut c.invert, "Invert");
+                });
+                ui.end_row();
+                label(ui, "Output limit", "Largest value sent to the game");
+                ui.horizontal(|ui| {
+                    let mut limited = c.limit.is_some();
+                    let fallback = if rotation { 180.0 } else { 30.0 };
+                    if ui.checkbox(&mut limited, "Limit to").changed() {
+                        c.limit = limited.then_some(fallback);
+                    }
+                    let mut l = c.limit.unwrap_or(fallback);
+                    let drag = DragValue::new(&mut l).range(0.0..=360.0).suffix(unit);
+                    if ui.add_enabled(limited, drag).changed() {
+                        c.limit = Some(l);
+                    }
+                });
+                ui.end_row();
+                label(ui, "Offset", "Added after the curve");
+                ui.add(DragValue::new(&mut c.offset).speed(0.1).suffix(unit));
+                ui.end_row();
+                label(ui, "Sides", "Use a different curve for negative movement");
+                ui.horizontal(|ui| {
+                    let mut separate = c.curve_neg.is_some();
+                    if ui
+                        .checkbox(&mut separate, "Separate negative curve")
+                        .changed()
+                    {
+                        c.curve_neg = separate.then(|| c.curve.clone());
+                    }
+                    ui.add_enabled_ui(separate, |ui| {
+                        ui.selectable_value(&mut self.negative, false, "Positive");
+                        ui.selectable_value(&mut self.negative, true, "Negative");
+                    });
+                });
+                ui.end_row();
+            });
         });
-        ui.horizontal_wrapped(|ui| {
-            let mut separate = c.curve_neg.is_some();
-            if ui
-                .checkbox(&mut separate, "Separate negative side")
-                .changed()
-            {
-                c.curve_neg = separate.then(|| c.curve.clone());
-            }
-            if c.curve_neg.is_some() {
-                ui.selectable_value(&mut self.negative, false, "Positive");
-                ui.selectable_value(&mut self.negative, true, "Negative");
-            }
-        });
+        if reset {
+            *c = AxisConfig::default();
+        }
 
-        let view = &mut self.view[usize::from(!self.axis.is_rotation())];
+        let index = usize::from(!rotation);
+        let mut view = self.view[index];
         let curve = match &mut c.curve_neg {
             Some(neg) if self.negative => neg,
             _ => &mut c.curve,
         };
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Plot range: input");
-            ui.add(DragValue::new(&mut view[0]).range(5.0..=180.0).suffix(unit));
-            ui.label("output");
-            ui.add(DragValue::new(&mut view[1]).range(5.0..=360.0).suffix(unit));
-            if ui.button("Reset to linear").clicked() {
-                curve.points.clear();
-            }
-        });
-        // Never hide existing points.
-        let mut max = *view;
-        for p in &curve.points {
-            max = [max[0].max(p[0]), max[1].max(p[1])];
+        let mut linear = false;
+        theme::card_with(
+            ui,
+            "Response curve",
+            |ui| linear = ui.small_button("↺ Reset to linear").clicked(),
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Plot range: head");
+                    ui.add(DragValue::new(&mut view[0]).range(5.0..=180.0).suffix(unit));
+                    ui.label("game");
+                    ui.add(DragValue::new(&mut view[1]).range(5.0..=360.0).suffix(unit));
+                });
+                // Never hide existing points.
+                let mut max = view;
+                for p in &curve.points {
+                    max = [max[0].max(p[0]), max[1].max(p[1])];
+                }
+                self.plot(ui, curve, max, (height - 400.0).clamp(220.0, 460.0));
+                theme::hint(
+                    ui,
+                    "Drag points. Double-click adds one, right-click removes it.",
+                );
+            },
+        );
+        self.view[index] = view;
+        if linear {
+            let curve = match &mut c.curve_neg {
+                Some(neg) if self.negative => neg,
+                _ => &mut c.curve,
+            };
+            curve.points.clear();
         }
-        self.plot(ui, curve, max);
-        ui.weak("Drag points. Double-click adds a point, right-click removes it.");
     }
 
-    fn plot(&mut self, ui: &mut egui::Ui, curve: &mut Curve, max: [f64; 2]) {
-        let size = vec2(
-            ui.available_width().min(640.0),
-            (ui.available_height() - 24.0).clamp(220.0, 420.0),
-        );
+    fn plot(&mut self, ui: &mut egui::Ui, curve: &mut Curve, max: [f64; 2], height: f32) {
+        let size = vec2(ui.available_width(), height);
         let (r, p) = ui.allocate_painter(size, Sense::click_and_drag());
         let rect = r.rect.shrink(8.0);
         let to_screen = |q: [f64; 2]| {

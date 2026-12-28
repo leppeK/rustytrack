@@ -1,10 +1,12 @@
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
-use eframe::egui;
+use eframe::egui::{self, vec2};
 use rt_hotkeys::{Action, Binding, Trigger};
 
+use crate::format::truncate;
 use crate::hotkeys::{ACTIONS, Target, action_name, apply_capture, describe};
+use crate::theme;
 
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -63,70 +65,104 @@ impl HotkeysState {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, bindings: &mut Vec<Binding>) {
-        if !*self
+        let readable = *self
             .devices
-            .get_or_insert_with(|| !rt_hotkeys::list_devices().is_empty())
-        {
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                "No input devices are readable. On Linux, add your user to the 'input' group \
-                 or install a udev uaccess rule.",
-            );
-            if ui.button("Check again").clicked() {
-                self.devices = None;
-            }
-        }
-        if bindings.is_empty() {
-            ui.label("No hotkeys.");
-        }
+            .get_or_insert_with(|| !rt_hotkeys::list_devices().is_empty());
         let mut remove = None;
         let mut rebind = None;
-        ui.add_enabled_ui(!self.capturing(), |ui| {
-            egui::Grid::new("hotkeys").num_columns(4).show(ui, |ui| {
-                for (i, b) in bindings.iter_mut().enumerate() {
-                    action_combo(ui, i, &mut b.action);
-                    ui.monospace(describe(&b.trigger));
-                    if ui.button("Rebind").clicked() {
-                        rebind = Some(Target::Replace(i, b.clone()));
-                    }
-                    if ui.button("Remove").clicked() {
-                        remove = Some(i);
-                    }
-                    ui.end_row();
+        let mut reset = false;
+        let mut cancel = false;
+        let mut recheck = false;
+        theme::card_with(
+            ui,
+            "Bindings",
+            |ui| {
+                reset = ui
+                    .small_button("↺ Reset")
+                    .on_hover_text("Remove all bindings (the default)")
+                    .clicked();
+            },
+            |ui| {
+                if !readable {
+                    ui.horizontal(|ui| {
+                        recheck = ui.button("Check again").clicked();
+                        theme::hint(
+                            ui,
+                            "⚠ No input devices are readable. On Linux, add your user to the \
+                             'input' group or install a udev uaccess rule.",
+                        );
+                    });
                 }
-            });
-            ui.separator();
-            ui.horizontal(|ui| {
-                action_combo(ui, "new", &mut self.new_action);
-                if ui.button("Add: press to bind").clicked() {
-                    rebind = Some(Target::Add(self.new_action));
+                if bindings.is_empty() {
+                    theme::hint(ui, "No hotkeys yet. Add one below, e.g. Center on Home.");
                 }
-            });
-        });
+                ui.add_enabled_ui(!self.capturing(), |ui| {
+                    egui::Grid::new("hotkeys")
+                        .num_columns(3)
+                        .min_col_width(theme::LABEL_WIDTH)
+                        .spacing(vec2(16.0, 8.0))
+                        .show(ui, |ui| {
+                            for (i, b) in bindings.iter_mut().enumerate() {
+                                action_combo(ui, i, &mut b.action);
+                                let text = describe(&b.trigger);
+                                ui.monospace(truncate(&text, 34)).on_hover_text(&text);
+                                ui.horizontal(|ui| {
+                                    if ui.button("Rebind").clicked() {
+                                        rebind = Some(Target::Replace(i, b.clone()));
+                                    }
+                                    if ui.button("🗑").on_hover_text("Remove").clicked() {
+                                        remove = Some(i);
+                                    }
+                                });
+                                ui.end_row();
+                            }
+                        });
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        action_combo(ui, "new", &mut self.new_action);
+                        if ui.button("➕ Press to bind").clicked() {
+                            rebind = Some(Target::Add(self.new_action));
+                        }
+                    });
+                });
+                ui.horizontal(|ui| {
+                    ui.set_min_height(28.0);
+                    if self.capturing() {
+                        ui.spinner();
+                        ui.label("Press a key or joystick button…");
+                        cancel = ui.button("Cancel").clicked();
+                    } else {
+                        theme::hint(
+                            ui,
+                            self.message.unwrap_or(
+                                "Hotkeys work while tracking, also when a game has focus.",
+                            ),
+                        );
+                    }
+                });
+            },
+        );
+        if recheck {
+            self.devices = None;
+        }
+        if cancel {
+            self.capture = None;
+        }
         if let Some(i) = remove {
             bindings.remove(i);
+        }
+        if reset {
+            bindings.clear();
         }
         if let Some(target) = rebind {
             self.start(target);
         }
-        if self.capturing() {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Press a key or joystick button…");
-                if ui.button("Cancel").clicked() {
-                    self.capture = None;
-                }
-            });
-        }
-        if let Some(m) = self.message {
-            ui.weak(m);
-        }
-        ui.weak("Hotkeys are active while tracking, also when a game has focus.");
     }
 }
 
 fn action_combo(ui: &mut egui::Ui, id: impl std::hash::Hash, action: &mut Action) {
     egui::ComboBox::from_id_salt(("action", egui::Id::new(id)))
+        .width(160.0)
         .selected_text(action_name(*action))
         .show_ui(ui, |ui| {
             for a in ACTIONS {

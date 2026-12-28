@@ -1,10 +1,12 @@
-//! Camera preview with blob overlays.
+//! Camera preview with blob overlays, drawn into a box of fixed size.
 
-use eframe::egui::{self, Color32, Stroke, pos2, vec2};
+use eframe::egui::{self, Color32, FontId, Rect, Sense, Stroke, pos2, vec2};
 use rt_pipeline::PreviewFrame;
 use rt_pipeline::profile::InputConfig;
+use rt_tracker_pt::Stats;
 
 use crate::backend::Backend;
+use crate::theme;
 
 #[derive(Default)]
 pub struct PreviewView {
@@ -33,26 +35,66 @@ impl PreviewView {
         self.shown = (0, None);
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, backend: &dyn Backend, input: &InputConfig) {
+    /// Fetches the newest frame; call once per update so that [`Self::stats`]
+    /// stays current on every page.
+    pub fn poll(&mut self, backend: &dyn Backend) {
+        match backend.preview() {
+            Some(handle) => {
+                handle.copy_into(&mut self.frame);
+            }
+            None => self.clear(),
+        }
+    }
+
+    pub fn stats(&self) -> Option<Stats> {
+        (self.frame.counter > 0).then_some(self.frame.stats)
+    }
+
+    /// The preview card, its picture area `height` tall.
+    pub fn show(&mut self, ui: &mut egui::Ui, running: bool, input: &InputConfig, height: f32) {
+        let mut thresholded = self.thresholded;
+        theme::card_with(
+            ui,
+            "Camera",
+            |ui| {
+                ui.checkbox(&mut thresholded, "Threshold view")
+                    .on_hover_text("Black and white, the way the LED detector sees the picture");
+            },
+            |ui| self.picture(ui, running, input, height),
+        );
+        self.thresholded = thresholded;
+    }
+
+    fn picture(&mut self, ui: &mut egui::Ui, running: bool, input: &InputConfig, height: f32) {
+        let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+        ui.painter()
+            .rect_filled(area, 8.0, ui.visuals().extreme_bg_color);
+        let message = |ui: &egui::Ui, text: &str| {
+            ui.painter().text(
+                area.center(),
+                egui::Align2::CENTER_CENTER,
+                text,
+                FontId::proportional(14.0),
+                ui.visuals().weak_text_color(),
+            );
+        };
         let InputConfig::Point { tracker, .. } = input else {
+            message(ui, "No camera: the input is UDP");
             return;
         };
-        let Some(handle) = backend.preview() else {
-            ui.weak(if backend.is_running() {
-                "No camera preview for the running input."
-            } else {
-                "Start tracking to see the camera preview."
-            });
-            return;
-        };
-        handle.copy_into(&mut self.frame);
         let f = &self.frame;
         if f.counter == 0 || f.width == 0 || f.height == 0 {
-            ui.weak("Waiting for the camera…");
+            message(
+                ui,
+                if running {
+                    "Waiting for the camera…"
+                } else {
+                    "📷  Press Start to see the camera"
+                },
+            );
             return;
         }
 
-        ui.checkbox(&mut self.thresholded, "Thresholded view");
         // The slider value, so tuning is visible before restarting.
         let threshold = self.thresholded.then_some(tracker.blob.threshold);
         let key = (f.counter, threshold);
@@ -80,41 +122,26 @@ impl PreviewView {
             return;
         };
 
-        let scale = ui.available_width().min(480.0) / f.width as f32;
+        let scale = (area.width() / f.width as f32).min(area.height() / f.height as f32);
         let size = vec2(f.width as f32, f.height as f32) * scale;
-        let response = ui.add(egui::Image::new((texture.id(), size)));
-        let painter = ui.painter_at(response.rect);
-        let origin = response.rect.min;
+        let rect = Rect::from_center_size(area.center(), size);
+        let painter = ui.painter_at(area);
+        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        painter.image(texture.id(), rect, uv, Color32::WHITE);
         // Point coordinates are pixel centres.
-        let at =
-            |x: f64, y: f64| origin + pos2((x + 0.5) as f32, (y + 0.5) as f32).to_vec2() * scale;
-        let blob_stroke = Stroke::new(1.5_f32, Color32::from_rgb(60, 200, 90));
+        let at = |x: f64, y: f64| rect.min + vec2((x + 0.5) as f32, (y + 0.5) as f32) * scale;
+        let blob_stroke = Stroke::new(1.5_f32, theme::GOOD);
         for b in &f.blobs {
-            painter.circle_stroke(at(b.x, b.y), 7.0, blob_stroke);
+            painter.circle_stroke(at(b.x, b.y), 8.0, blob_stroke);
         }
         for (p, label) in f.model.iter().flatten().zip(f.labels) {
             painter.text(
-                at(p.x, p.y) + vec2(9.0, 0.0),
+                at(p.x, p.y) + vec2(11.0, 0.0),
                 egui::Align2::LEFT_CENTER,
                 label,
-                egui::FontId::proportional(13.0),
+                FontId::proportional(13.0),
                 Color32::YELLOW,
             );
-        }
-        let s = &f.stats;
-        let mut line = format!("Points: {}", s.points_seen);
-        if s.tracking {
-            line += &format!(" · confidence: {:.0}%", s.confidence * 100.0);
-        }
-        if let Some(rms) = s.rms_px {
-            line += &format!(" · reprojection RMS: {rms:.2} px");
-        }
-        if let Some(exposure) = s.exposure {
-            line += &format!(" · exposure: {exposure} (auto: {})", s.ae.label());
-        }
-        ui.label(line);
-        for hint in s.hints() {
-            ui.colored_label(ui.visuals().warn_fg_color, hint);
         }
     }
 }
