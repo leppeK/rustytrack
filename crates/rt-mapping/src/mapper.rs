@@ -110,6 +110,8 @@ impl Mapper {
         for (i, o) in out.iter_mut().enumerate() {
             *o = self.axes[i].apply(values[i]);
         }
+        // Uses the output yaw: what the game shows, after curves.
+        out[Axis::X as usize] *= self.config.rear_view_x.factor(out[Axis::Yaw as usize]);
         Pose(out)
     }
 }
@@ -250,6 +252,31 @@ mod tests {
         let out = m.map(&Pose::new(0.0, 90.0, 0.0, 0.0, 5.0, 0.0));
         assert!(out.y().abs() < 1e-9);
         assert!((out.z() - 5.0).abs() < 1e-9, "{out:?}");
+    }
+
+    #[test]
+    fn rear_view_x_uses_output_yaw() {
+        use crate::RearView;
+        let mut cfg = MappingConfig {
+            rear_view_x: RearView::Flip,
+            ..Default::default()
+        };
+        // 4x yaw: 30 degrees of head turn is 120 degrees in game.
+        cfg.yaw.curve = Curve::new(vec![[0.0, 0.0], [45.0, 180.0]]);
+        let m = Mapper::new(cfg.clone());
+        let x = |m: &Mapper, yaw| m.map(&Pose::new(yaw, 0.0, 0.0, 2.0, 0.0, 0.0)).x();
+        assert_eq!(x(&m, 0.0), 2.0);
+        assert_eq!(x(&m, 20.0), 2.0); // 80 degrees in game
+        assert_eq!(x(&m, 30.0), -2.0); // 120 degrees in game
+        assert_eq!(x(&m, -30.0), -2.0);
+
+        cfg.rear_view_x = RearView::Smooth;
+        let m = Mapper::new(cfg.clone());
+        assert!((x(&m, 22.5) - 0.0).abs() < 1e-9); // 90 degrees in game
+        assert!((x(&m, 45.0) + 2.0).abs() < 1e-9); // 180 degrees in game
+
+        cfg.rear_view_x = RearView::Off;
+        assert_eq!(x(&Mapper::new(cfg), 45.0), 2.0);
     }
 
     #[test]

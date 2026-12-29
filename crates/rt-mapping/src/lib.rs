@@ -10,6 +10,6 @@ mod config;
 mod curve;
 mod mapper;
 
-pub use config::{AxisConfig, MappingConfig};
+pub use config::{AxisConfig, MappingConfig, RearView};
 pub use curve::{CompiledCurve, Curve};
 pub use mapper::Mapper;

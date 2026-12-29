@@ -1,6 +1,6 @@
 use eframe::egui::{self, Color32, DragValue, PointerButton, Sense, Stroke, pos2, vec2};
 use rt_core::Axis;
-use rt_mapping::{AxisConfig, Curve, MappingConfig};
+use rt_mapping::{AxisConfig, Curve, MappingConfig, RearView};
 
 use crate::curve_edit;
 use crate::theme::{self, label};
@@ -57,6 +57,26 @@ impl MappingState {
             ui.add_space(16.0);
             ui.checkbox(&mut mapping.relative_translation, "Relative translation")
                 .on_hover_text("Move in the direction the head is facing");
+            ui.add_space(16.0);
+            let name = |r: RearView| match r {
+                RearView::Off => "Off",
+                RearView::Flip => "Flip past ±90°",
+                RearView::Smooth => "Smooth",
+            };
+            ui.label("Sideways when looking back").on_hover_text(
+                "When the view sent to the game is turned past ±90°, leaning left \
+                     would move the view to your right. Flip inverts sideways movement \
+                     past ±90°; Smooth fades it out towards 90° and inverts it behind \
+                     you, with no jump.",
+            );
+            egui::ComboBox::from_id_salt("rear_view_x")
+                .width(130.0)
+                .selected_text(name(mapping.rear_view_x))
+                .show_ui(ui, |ui| {
+                    for r in [RearView::Off, RearView::Flip, RearView::Smooth] {
+                        ui.selectable_value(&mut mapping.rear_view_x, r, name(r));
+                    }
+                });
         });
         let rotation = self.axis.is_rotation();
         let unit = if rotation { "°" } else { " cm" };
