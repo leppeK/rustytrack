@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <radialGradient id="glow">
+      <stop offset="0" stop-color="#9ff4ff"/>
+      <stop offset="0.45" stop-color="#3ad6f0"/>
+      <stop offset="1" stop-color="#3ad6f0" stop-opacity="0"/>
+    </radialGradient>
+    <marker id="tip" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#e9e4dc"/>
+    </marker>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="#1d2230"/>
+  <!-- yaw / pitch arcs -->
+  <path d="M46 150 A86 86 0 0 1 96 54" fill="none" stroke="#e9e4dc" stroke-width="9" stroke-linecap="round" marker-end="url(#tip)" opacity="0.85"/>
+  <path d="M210 106 A86 86 0 0 1 160 202" fill="none" stroke="#e9e4dc" stroke-width="9" stroke-linecap="round" marker-end="url(#tip)" opacity="0.85"/>
+  <!-- head, facing right -->
+  <path fill="#d9622b" d="M118 58c-34 0-60 25-60 59 0 20 8 34 20 45v34h56v-18h16c9 0 14-6 14-14v-14l10-4c4-2 5-6 3-9l-12-20c0-36-17-59-47-59z"/>
+  <!-- IR clip: three points -->
+  <path d="M92 98L114 84L104 122z" fill="none" stroke="#3ad6f0" stroke-width="4" stroke-linejoin="round" opacity="0.7"/>
+  <g>
+    <circle cx="92" cy="98" r="15" fill="url(#glow)"/>
+    <circle cx="114" cy="84" r="15" fill="url(#glow)"/>
+    <circle cx="104" cy="122" r="15" fill="url(#glow)"/>
+    <circle cx="92" cy="98" r="5.5" fill="#eaffff"/>
+    <circle cx="114" cy="84" r="5.5" fill="#eaffff"/>
+    <circle cx="104" cy="122" r="5.5" fill="#eaffff"/>
+  </g>
+</svg>

@@ -14,7 +14,7 @@
           guiLibs = with pkgs; [ libxkbcommon wayland libGL libx11 libxcursor libxi libxrandr ];
           rustytrack = pkgs.rustPlatform.buildRustPackage {
             pname = "rustytrack";
-            version = "0.1.1";
+            version = "0.1.2";
             src = self;
             cargoLock.lockFile = ./Cargo.lock;
             cargoBuildFlags = [ "-p" "rustytrack" "-p" "rustytrack-gui" "-p" "rt-linuxtrack" ];
@@ -22,6 +22,10 @@
             doCheck = false;
             nativeBuildInputs = with pkgs; [ pkg-config makeWrapper rustPlatform.bindgenHook ];
             buildInputs = guiLibs;
+            postInstall = ''
+              install -Dm644 contrib/rustytrack.desktop $out/share/applications/rustytrack.desktop
+              install -Dm644 contrib/icons/rustytrack.svg $out/share/icons/hicolor/scalable/apps/rustytrack.svg
+            '';
             postFixup = ''
               wrapProgram $out/bin/rustytrack-gui \
                 --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath guiLibs}

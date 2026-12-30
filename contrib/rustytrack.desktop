@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=rustytrack
+GenericName=Head Tracking
+Comment=Lightweight 6DoF head tracking for flight and racing sims
+Exec=rustytrack-gui
+Icon=rustytrack
+Terminal=false
+Categories=Game;Simulation;
+Keywords=headtracking;trackir;opentrack;6dof;simulator;
+StartupWMClass=rustytrack

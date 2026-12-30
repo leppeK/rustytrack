@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo.svg" alt="rustytrack" width="480"></p>
+
 # rustytrack
 
 Lightweight, cross-platform 6DoF head tracking in Rust — a modern alternative to
