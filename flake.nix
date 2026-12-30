@@ -14,7 +14,7 @@
           guiLibs = with pkgs; [ libxkbcommon wayland libGL libx11 libxcursor libxi libxrandr ];
           rustytrack = pkgs.rustPlatform.buildRustPackage {
             pname = "rustytrack";
-            version = "0.1.0";
+            version = "0.1.1";
             src = self;
             cargoLock.lockFile = ./Cargo.lock;
             cargoBuildFlags = [ "-p" "rustytrack" "-p" "rustytrack-gui" "-p" "rt-linuxtrack" ];

@@ -24,6 +24,10 @@ fn main() -> eframe::Result {
     }
     let options = eframe::NativeOptions {
         viewport,
+        // With vsync, swap_buffers blocks while the window is occluded (Wayland
+        // frame callbacks stop), freezing the UI thread; repaints are paced by
+        // request_repaint_after instead.
+        vsync: std::env::var_os("WAYLAND_DISPLAY").is_none(),
         ..Default::default()
     };
     eframe::run_native(

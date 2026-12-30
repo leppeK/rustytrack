@@ -2390,7 +2390,7 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "rt-camera"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "log",
@@ -2401,7 +2401,7 @@ dependencies = [
 
 [[package]]
 name = "rt-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "thiserror 2.0.24",
@@ -2409,7 +2409,7 @@ dependencies = [
 
 [[package]]
 name = "rt-filter"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rt-core",
  "serde",
@@ -2418,7 +2418,7 @@ dependencies = [
 
 [[package]]
 name = "rt-hotkeys"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "evdev",
  "libc",
@@ -2429,7 +2429,7 @@ dependencies = [
 
 [[package]]
 name = "rt-install"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rt-core",
  "serde_json",
@@ -2438,7 +2438,7 @@ dependencies = [
 
 [[package]]
 name = "rt-ipc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "interprocess",
  "log",
@@ -2450,7 +2450,7 @@ dependencies = [
 
 [[package]]
 name = "rt-linuxtrack"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libloading",
  "rt-core",
@@ -2460,7 +2460,7 @@ dependencies = [
 
 [[package]]
 name = "rt-mapping"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rt-core",
  "serde",
@@ -2469,7 +2469,7 @@ dependencies = [
 
 [[package]]
 name = "rt-npclient"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rt-core",
  "rt-shm",
@@ -2479,7 +2479,7 @@ dependencies = [
 
 [[package]]
 name = "rt-output-joystick"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "evdev",
  "rt-core",
@@ -2488,7 +2488,7 @@ dependencies = [
 
 [[package]]
 name = "rt-pipeline"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "log",
  "rt-camera",
@@ -2507,7 +2507,7 @@ dependencies = [
 
 [[package]]
 name = "rt-platform"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "directories",
  "rt-core",
@@ -2515,7 +2515,7 @@ dependencies = [
 
 [[package]]
 name = "rt-pnp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rand",
  "rand_chacha",
@@ -2524,7 +2524,7 @@ dependencies = [
 
 [[package]]
 name = "rt-point"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rt-core",
  "serde",
@@ -2532,7 +2532,7 @@ dependencies = [
 
 [[package]]
 name = "rt-ps3eye"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rt-core",
  "rusb",
@@ -2540,7 +2540,7 @@ dependencies = [
 
 [[package]]
 name = "rt-shm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "memmap2",
  "rt-core",
@@ -2549,7 +2549,7 @@ dependencies = [
 
 [[package]]
 name = "rt-tracker-pt"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "log",
  "rt-core",
@@ -2560,7 +2560,7 @@ dependencies = [
 
 [[package]]
 name = "rt-trackir"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flate2",
  "md-5",
@@ -2574,7 +2574,7 @@ dependencies = [
 
 [[package]]
 name = "rt-udp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rt-core",
  "serde",
@@ -2645,7 +2645,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rustytrack"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "ctrlc",
@@ -2665,7 +2665,7 @@ dependencies = [
 
 [[package]]
 name = "rustytrack-gui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "eframe",
  "env_logger",
